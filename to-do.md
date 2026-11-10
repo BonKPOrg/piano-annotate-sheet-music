@@ -5,8 +5,8 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phase 02 complete; Phase 03 (clef identification) next
-> **Last revised:** 2026-11-10 — revised after measuring `samples/score.png` (see 1.5)
+> **Current Status:** Phase 03 complete; Phase 04 (notehead detection) planned, awaiting implementation approval
+> **Last revised:** 2026-11-10 — Phase 04 plan added (no code written)
 
 ---
 
@@ -406,38 +406,227 @@ Use a diatonic index instead of ad-hoc letter tables:
 
 ### 03.1. Clef Region Extraction
 
-- [ ] Define the start region of each staff (staff left edge to first barline).
-- [ ] Exclude the brace, system number and time signature.
-- [ ] Extract candidate glyphs and normalize to a fixed height.
-- [ ] Keep the largest glyph nearest the staff start as the clef candidate.
+- [x] Define the start region of each staff (staff left edge to first barline).
+- [x] Exclude the brace, system number and time signature.
+- [x] Extract candidate glyphs and normalize to a fixed height.
+- [x] Keep the largest glyph nearest the staff start as the clef candidate.
 
 ### 03.2. Clef Identification
 
-- [ ] Build G-clef and F-clef templates at the measured `u`.
-- [ ] Template-match with normalized cross-correlation.
-- [ ] Accept above a confidence threshold; otherwise fall back to the piano prior.
-- [ ] Upper staff → Treble, lower staff → Bass; log conflicts.
-- [ ] Store `clef`, `clef_confidence`, `clef_source` per staff.
+- [x] Build G-clef and F-clef templates at the measured `u`.
+- [x] Template-match with normalized cross-correlation.
+- [x] Accept above a confidence threshold; otherwise fall back to the piano prior.
+- [x] Upper staff → Treble, lower staff → Bass; log conflicts.
+- [x] Store `clef`, `clef_confidence`, `clef_source` per staff.
 
 ### 03.3. Testing
 
-- [ ] Synthetic Treble Clef.
-- [ ] Synthetic Bass Clef.
-- [ ] Real sample: all 5 upper staves = Treble, all 5 lower staves = Bass.
-- [ ] Deliberately swapped fixture must raise a conflict flag.
-- [ ] Staff-to-clef association.
+- [x] Synthetic Treble Clef.
+- [x] Synthetic Bass Clef.
+- [x] Real sample: all 5 upper staves = Treble, all 5 lower staves = Bass.
+- [x] Deliberately swapped fixture must raise a conflict flag.
+- [x] Staff-to-clef association.
 
 **Acceptance Criteria:**
 
-- [ ] Every staff has a clef with confidence and source.
-- [ ] The sample assigns 5 Treble and 5 Bass correctly.
-- [ ] Unrecognized clefs do not crash the pipeline.
+- [x] Every staff has a clef with confidence and source.
+- [x] The sample assigns 5 Treble and 5 Bass correctly.
+- [x] Unrecognized clefs do not crash the pipeline.
+
+**Implementation:**
+
+- `src/clef_detector.py` — region extraction, staff-line removal, candidate
+  filtering, glyph normalization, NCC template matching, prior fallback,
+  conflict flagging, visualization.
+- `src/templates/clef_treble.png`, `clef_bass.png` — independent glyph
+  templates rendered from Segoe UI Symbol (not cropped from the sample).
+- `tools/generate_clef_templates.py` — offline template generator.
+- `src/config.py` — `clef_*` thresholds (all in units of `u`).
+- `src/models.py` — `StaffGeometry.clef_conflict`.
+- `tests/fixtures.py` — `draw_clef()` and `make_score_image(clefs=...)`.
+- `tests/test_clef_detector.py` — 21 tests.
+
+**Demo:** `python -m src.clef_detector`
+
+**Expected Output:** `output/debug/clefs.png` plus one record per staff.
+
+**Verified on `samples/score.png`:** 10/10 staves assigned by template
+matching (`clef_source="template"`, no conflicts). Confidence 0.265–0.416.
+`clef_min_score=0.25` and `clef_min_margin=0.10` are provisional: the lowest
+bass score (staff 10, 0.265) is close to the score floor, while the class
+margin (≈0.12) remains decisive.
+
+**Design notes:**
+
+- The roadmap originally said “build templates at the measured `u`”. Templates
+  are instead canonical-size and every candidate glyph is normalized to a
+  64×64 canvas, which makes matching resolution-independent without
+  regenerating templates per image.
+- Staff-line removal is data-driven: rows near a known `line_y` whose ink
+  covers ≥ 55% of the region are erased, then a `u`-scaled vertical closing
+  reconnects the glyph.
+- The two F-clef dots are attached only when they form a vertically aligned
+  pair separated by about one staff space (avoids time-signature fragments).
+- A shape plausibility check rejects confident matches whose height is wrong
+  for the class (G clef ≈ 6–7u, F clef ≈ 3u).
+- The piano prior is used only when template evidence fails; a template result
+  that contradicts the prior is kept and marked with `clef_conflict=True`.
 
 ---
 
 ## Phase 04 — Notehead Detection
 
 **Objective:** Detect filled and hollow noteheads, including chords and ledger-line notes, without confusing stems, beams, rests, dots, clefs or text.
+
+**Implementation status:** **Planned only** (2026-11-10). No Phase 04 code exists yet. The plan below is the baseline for implementation; the checklists in 04.1–04.5 remain open.
+
+### 04.0. Implementation Plan (approved baseline)
+
+#### 04.0.1. Decision: hybrid detector, not a single algorithm
+
+No single OpenCV technique handles filled heads, hollow heads, line intersections, stems and chords at `u = 6 px`. The recommended design fuses three weak but complementary signals:
+
+1. **Filled-notehead channel** — a small morphological opening (`ellipse ≈ 3×2 px` at `u = 6`) removes 1 px staff lines, stems and beams while keeping the solid head, then connected components / contours provide exact boxes.
+2. **Hollow-notehead channel** — staff lines are suppressed, gaps are bridged with a row-limited vertical closing (only across erased line rows), and contours with a child hole (plus a line-aware ring fill ratio) identify rings. A blanket close is avoided because it would fill the hole at `u = 6`.
+3. **Template channel** — NCC with independent filled/hollow templates over the `0.9u`, `1.0u`, `1.1u` scales supplies robustness when the head is cut by a line or glued to a stem/beam.
+
+Candidates from all channels are merged, scored, filtered and de-duplicated. Template matching remains important (as decided in D4) but is **not the sole primary detector**; the earlier pure-NCC assumption is too fragile at 8 × 6 px.
+
+#### 04.0.2. Algorithm evaluation summary
+
+| Approach | Filled | Hollow | Lines / stems / beams | Chords | Cost | Role |
+| --- | --- | --- | --- | --- | --- | --- |
+| Connected components after line removal | Strong | Fragile (ring may split) | Needs line and stem suppression; stems make tall components | Stems/beams merge; filters must cope | O(P) | Filled primary + box source |
+| Contours + hierarchy + `fitEllipse` | Strong | Strong (child hole) | Contour is corrupted when attached; ellipse fit noisy | Chord contours may touch | O(P) | Hollow primary + shape validation |
+| Morphology (open/close/top-hat) | Strong | Weak (thin ring erased) | Best tool for line/stem/beam suppression | Neutral | O(P·K) | Preprocessing, not classification |
+| Template matching (NCC) | Strong | Strong | Tolerates stems/beams; lines bias the score | One peak per head; NMS must allow 0.5u vertical stacks | O(P·t) per scale | Evidence channel + confidence |
+| Hough / ellipse shape detection | Medium | Medium | Needs clean contours | Poor at 6 px | O(P) | Not primary; `fitEllipse` validation only |
+| Projection profiles | — | — | Great for line/stem/barline localization | Cannot separate stacked heads | O(P) | Auxiliary masks and region limits |
+
+**Rejected as primary:** pure CC/contour filtering (stems and beams destroy aspect ratios), pure Hough (no robust ellipse Hough in OpenCV; tiny heads), machine learning (out of scope).
+
+#### 04.0.3. Module architecture
+
+```
+src/
+├── notehead_preprocessor.py   # band extraction, line/stem masks, restoration
+├── notehead_detector.py       # candidates, fusion, NMS, association, viz, demo
+├── models.py                  # + Notehead dataclass, StaffGeometry.noteheads
+├── config.py                  # + notehead_* thresholds (u-relative)
+└── templates/
+    ├── notehead_filled.png
+    └── notehead_hollow.png
+tools/
+└── generate_notehead_templates.py
+tests/
+├── fixtures.py                # + draw_notehead, make_notehead_score
+├── test_notehead_detector.py
+└── test_notehead_preprocessor.py
+```
+
+Reused unchanged: `image_processor.py`, `staff_detector.py`, `clef_detector.py`. `models.py` and `config.py` receive **additive** changes only.
+
+Templates: render U+1D158 (black notehead) and U+1D157 (void notehead) from Segoe UI Symbol. Both glyphs were verified present (59 × 60 px masks at 256 pt) and look like conventional rotated noteheads. Same provenance rules as the clef templates: generated offline, stored as ink = 255 PNGs, no runtime font dependency, independent of `samples/score.png`.
+
+#### 04.0.4. Contracts and data model
+
+```python
+@dataclass
+class Notehead:
+    notehead_id: int
+    staff_id: int
+    system_id: int
+    measure_index: int | None
+    center_x: float
+    center_y: float
+    bbox: tuple[int, int, int, int]   # left, top, right, bottom (page coords)
+    notehead_type: str                 # "filled" | "hollow"
+    confidence: float
+    source: str                        # "template" | "component" | "fused"
+    evidence: dict[str, float] = field(default_factory=dict)
+```
+
+- `StaffGeometry` gains `noteheads: list[Notehead]`; `to_dict()` includes them.
+- Public API: `detect_noteheads(binary, page, config=DEFAULT_CONFIG) -> list[Notehead]`.
+- Contract: reads `binary` plus `StaffGeometry` (`line_y`, `staff_space`, `measures`, `ledger_lines`, `clef`); fills `staff.noteheads`; returns the flat list sorted by `(staff_id, measure_index, x, y)`.
+- The input `binary` is never modified; all suppression happens on staff-band copies.
+- `notehead_table(list[Notehead]) -> list[dict]` for the demo/JSON.
+- Preprocessor API: `extract_staff_band`, `build_line_mask`, `build_stem_mask`, `remove_lines_from_band`, `restore_notehead_ink`.
+- Visualisation API: `draw_noteheads(image, page, rejected=None, show_rejected=False)`, `save_notehead_visualization`.
+
+#### 04.0.5. Detection pipeline
+
+1. **Staff band** — crop `binary` from `top - 4u` to `bottom + 4u`, full staff width. Carry `(x_offset, y_offset)` so all results are page coordinates.
+2. **Units** — convert every threshold from `u`; keep native resolution. No whole-page resampling.
+3. **Line suppression (copy only)** — horizontal opening with a `1 × 2u` kernel yields staff/ledger/beam strokes; intersect with rows near known `line_y` and detected ledgers; subtract. Bridge the erased rows only, with a vertical closing of ~`0.35u` (not a blanket close, which would fill hollow heads).
+4. **Stem/beam suppression** — `1 × 2u` vertical opening isolates stems and barlines; subtract from the working copy. Beams are already in the horizontal mask.
+5. **Filled candidates** — ellipse opening (~`0.5u × 0.35u`), CC/contour stats, bbox `0.6–2.6u × 0.45–1.6u`, area `0.25–3.0u²`, fill ratio ≥ 0.55.
+6. **Hollow candidates** — contour hierarchy on the line-suppressed copy: outer contour `0.8–2.6u × 0.6–1.7u`, inner hole area ≥ `0.08u²`, ring fill ratio `0.18–0.55`. A line-aware fill ratio excludes rows within `±0.2u` of a staff line so a bisected ring is still measurable.
+7. **Template proposals** — NCC (`TM_CCOEFF_NORMED`, fallback comparison with `TM_CCORR_NORMED`) at three scales, peaks extracted with local maxima; provisional score ≥ 0.40. Keep the best scale and class per peak.
+8. **Fusion and classification** — merge proposals within `0.45u` × `0.35u`; choose `filled`/`hollow` from hole evidence and template class; confidence = weighted combination of template score and shape plausibility, with per-channel evidence retained.
+9. **False-positive filters** — size/aspect, ellipse fit, centre-on-lattice (`distance to k·u/2 ≤ 0.3u`), exclusion of the clef/time-signature zone (`x < staff.left + 5u`), barline columns (`±0.35u`), title/text (`outside the band`), dots (`area < 0.25u²`), rest-like shapes (`height > 1.6u` or `width/height > 2.2`), and ledger-line-only strokes (thin and long). A candidate must not be mostly inside another accepted head.
+10. **NMS and chord policy** — suppress only near-identical centres (`|dx| ≤ 0.45u` **and** `|dy| ≤ 0.35u`). Never suppress by x alone: chord seconds differ by `0.5u` vertically.
+11. **Association** — process per staff, then de-duplicate globally (bands overlap). Assign to the staff whose `[top - 4u, bottom + 4u]` contains the centre and whose lattice fits best; `measure_index` from `x_start ≤ x < x_end`; sort left→right, low→high.
+12. **Debug output** — see 04.0.7.
+
+**Staff-line removal risk (explicit):** a 1 px line through a 6 px head removes ~17% of its height and splits it. Mitigations: subtract only near known lines, close vertically, keep the original for line-aware fill measurements, and keep the independent template channel. A note must never be rejected solely because line removal fragmented it.
+
+#### 04.0.6. Testing plan
+
+Fixtures (independent of the detector templates):
+
+- `draw_notehead(image, x, y, kind, staff_space, stem=False, beam=False, ledger=False)` using `cv2.ellipse` (filled) and two ellipses (hollow). Parametric shapes avoid a self-referential template test.
+- `make_notehead_score()` places heads at exact line/space coordinates and returns the ground-truth centres.
+
+Unit tests (~24–28):
+
+| Area | Cases |
+| --- | --- |
+| Preprocessing | band clipping/origin; line mask suppresses 1 px lines but keeps a filled head; stem mask does not erase the head; closing reconnects a bisected head |
+| Filled detection | on a line; in a space; with a stem; with a beam; on a ledger line |
+| Hollow detection | half note; whole note; hollow head crossed by a line |
+| Chords | stacked thirds (`1u`) and seconds (`0.5u`) all reported separately |
+| False positives | quarter/eighth/whole rest, augmentation dot, accidental, clef, barline, system-number text → zero detections |
+| Deduplication | two overlapping proposals → one head; two chord heads 0.5u apart → two heads |
+| Association | upper/lower staff, measure index, sort order, JSON |
+| Robustness | `u = 12/16/24`; empty page; no candidates; invalid input |
+| Real sample | structural assertions: all 10 staves processed, every head has a valid staff/measure, no duplicates, plausible count per system |
+
+Integration: run Phases 01→04 end to end. Manual ground truth for **two complete systems** of `samples/score.png` (centres + type) before tuning thresholds; report precision/recall/F1. This is required because `u = 6 px` is below the preferred 8 px.
+
+Acceptance metrics: synthetic recall ≥ 95%, zero false positives on the negative fixtures; real-sample two-system review ≥ 90% recall and ≤ 10% false positives, with every error classified (missed hollow, merged chord, rest FP, etc.).
+
+#### 04.0.7. Debug images
+
+| Image | Content |
+| --- | --- |
+| `output/debug/notehead_candidates.png` | Every raw proposal before filtering/NMS, colour-coded by channel (filled CC, hollow contour, template), with score and thin bbox |
+| `output/debug/notehead_detected.png` | Accepted heads: bbox, centre dot, staff/measure id, type and confidence; staff bands outlined faintly |
+| `output/debug/notehead_rejected.png` | Rejected proposals with a reason tag (`size`, `aspect`, `lattice`, `region`, `low_score`, `duplicate`, `rest_like`) |
+| `output/debug/notehead_work.png` (optional) | Per-staff montage: original band, line mask, stem mask, line-suppressed copy |
+
+#### 04.0.8. Known limitations and expected failures
+
+- At `u = 6 px` a head is 8 × 6 px; ±1 px centre error equals ±0.33 pitch steps (`u/2 = 3 px`). Phase 05 must round with a confidence flag and preferably use a moment-based sub-pixel centre.
+- Filled vs hollow can be confused when a staff line bisects the ring or when closing fills the hole. The type is reported with confidence; the centre remains usable.
+- Chord seconds (`0.5u` apart) can merge into one component at low resolution; anisotropic NMS plus template peaks are the mitigation, but some merges are expected and must be reported.
+- Whole/half rests and augmentation dots are the most likely false positives; they are covered by size/aspect/fill negatives.
+- Accidentals touching a head can enlarge the bbox; Phase 06 will associate them. Phase 04 must not silently absorb them.
+- Ledger-line notes near the band margin may be clipped; `4u` margins cover two ledger lines.
+- Stems, beams and slurs that touch a head may bias confidence; the confidence value is diagnostic, not a guarantee.
+- Template font mismatch lowers absolute NCC scores, exactly as with clefs; thresholds are provisional and calibrated on synthetic + two-system ground truth.
+- Cross-staff voices, grace notes, percussion notation, and noteheads in text/tablature are out of scope.
+
+#### 04.0.9. Definition of Done
+
+- [ ] `notehead_preprocessor.py` and `notehead_detector.py` exist with the contracts above; Phase 01–03 logic untouched.
+- [ ] Config contains only `u`-relative `notehead_*` thresholds; models contain `Notehead` and `StaffGeometry.noteheads`.
+- [ ] `detect_noteheads()` attaches noteheads to staves, returns a sorted flat list, and survives JSON serialisation.
+- [ ] `main.py` runs Phases 01→04, prints per-staff note counts/types, and writes the three debug PNGs.
+- [ ] All 37 Phase 01–03 tests still pass; ≥ 25 new tests pass.
+- [ ] Synthetic recall ≥ 95%; zero false positives on the negative fixtures; chord seconds separated.
+- [ ] Two-system manual ground truth documents precision/recall; every failure is categorised.
+- [ ] `to-do.md` and `PROJECT_CONTEXT.md` updated; Phase 05 not started.
 
 ### 04.1. Image Preparation
 
@@ -843,7 +1032,7 @@ Example:
 | 01 | Image Preprocessing | Implementation done; 01.7 unit tests pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Not started |
-| 04 | Notehead Detection | Not started |
+| 04 | Notehead Detection | Planned (see 04.0) |
 | 05 | Pitch Identification | Not started |
 | 06 | Accidental Detection | Not started (blocked on fixture) |
 | 07 | Note Annotation | Not started |
@@ -860,7 +1049,7 @@ Example:
 | --- | --- | --- | --- |
 | R1 | `u` = 6 px in the only sample; noteheads are 8×6 px | High | Get a higher-resolution render if possible; otherwise validate template matching at this scale and document `u ≥ 8` as preferred |
 | R2 | Faint staff lines lost by thresholding | High | Fixed threshold 200 (verified 50/50 lines); assert line count before continuing |
-| R3 | Chords and stems merge noteheads into one component | High | Template matching + NMS instead of pure connected components |
+| R3 | Chords and stems merge noteheads into one component | High | Hybrid CC/contour + template evidence; anisotropic NMS that keeps 0.5u vertical stacks |
 | R4 | No accidentals in the sample | Medium | Synthetic fixture plus a second real score |
 | R5 | Rests, dots, text, system numbers cause false positives | Medium | Region masks and size/shape filters |
 | R6 | Blur/compression artifacts at 1 px line width | Medium | Prefer sharper input; light denoising only if lines survive |

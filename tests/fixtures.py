@@ -1,14 +1,66 @@
 """Synthetic sheet music fixtures used by the tests.
 
-The fixture draws staves, barlines, optional stems and ledger lines at a
-controlled staff spacing, so tests can assert exact geometry instead of
+The fixture draws staves, barlines, optional stems, ledger lines and clefs
+at a controlled staff spacing, so tests can assert exact geometry instead of
 depending on the low-resolution sample scan.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
+
+TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "src" / "templates"
+
+# Glyph heights used by the synthetic clefs, measured from the real sample.
+_CLEF_HEIGHT_U = {"treble": 7.0, "bass": 3.0}
+_CLEF_TOP_OFFSET_U = {"treble": -1.6, "bass": 0.5}
+
+
+def load_clef_template(clef: str) -> np.ndarray:
+    """Load a clef template as an ink mask (foreground = 255)."""
+    path = TEMPLATE_DIR / f"clef_{clef}.png"
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise FileNotFoundError(f"cannot load clef template: {path}")
+    return image
+
+
+def draw_clef(
+    image: np.ndarray,
+    clef: str,
+    x: int,
+    staff_top: float,
+    staff_space: float,
+) -> None:
+    """Paste a resized clef template onto a white synthetic page."""
+    if clef not in _CLEF_HEIGHT_U:
+        raise ValueError(f"unsupported clef: {clef}")
+
+    glyph = load_clef_template(clef)
+    height, width = glyph.shape
+    target_height = int(round(_CLEF_HEIGHT_U[clef] * staff_space))
+    target_width = max(1, int(round(width * target_height / height)))
+
+    top = int(round(staff_top + _CLEF_TOP_OFFSET_U[clef] * staff_space))
+    left = int(round(x))
+
+    if top < 0 or left < 0:
+        raise ValueError("clef does not fit inside the image")
+    if top + target_height > image.shape[0] or left + target_width > image.shape[1]:
+        raise ValueError("clef does not fit inside the image")
+
+    resized = cv2.resize(
+        glyph, (target_width, target_height), interpolation=cv2.INTER_AREA
+    )
+    ink = 255 - resized  # black glyph on white paper
+    patch = image[top:top + target_height, left:left + target_width]
+    image[top:top + target_height, left:left + target_width] = np.minimum(
+        patch, ink
+    )
+
 
 
 def make_blank_image(width: int = 400, height: int = 300) -> np.ndarray:
@@ -30,11 +82,16 @@ def make_score_image(
     measure_width_u: float = 9.0,
     add_stem: bool = False,
     add_ledger: bool = False,
+    clefs: tuple[str | None, str | None] | None = None,
 ) -> np.ndarray:
     """Draw a synthetic grand-staff page.
 
     Layout uses the same proportions as the real sample:
     4u staff height, 6.5u between the two staves, 11u between systems.
+
+    Args:
+        clefs: Optional ``(upper, lower)`` clef types drawn at the start of
+            every system. Use ``None`` for a missing clef.
     """
     u = float(staff_space)
     staff_height = 4.0 * u
@@ -98,5 +155,12 @@ def make_score_image(
                 0,
                 line_thickness,
             )
+
+        if clefs is not None:
+            clef_x = int(round(x_left + 1.5 * u))
+            for staff_top, clef in zip(staff_tops, clefs):
+                if clef is None:
+                    continue
+                draw_clef(image, clef, clef_x, staff_top, u)
 
     return image

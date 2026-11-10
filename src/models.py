@@ -72,6 +72,7 @@ class StaffGeometry:
     clef: str | None = None
     clef_confidence: float = 0.0
     clef_source: str = "unknown"
+    clef_conflict: bool = False
 
     @property
     def top(self) -> float:
@@ -106,6 +107,7 @@ class StaffGeometry:
             "clef": self.clef,
             "clef_confidence": round(float(self.clef_confidence), 3),
             "clef_source": self.clef_source,
+            "clef_conflict": bool(self.clef_conflict),
         }
 
 
