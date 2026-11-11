@@ -68,6 +68,281 @@ def make_blank_image(width: int = 400, height: int = 300) -> np.ndarray:
     return np.full((height, width), 255, dtype=np.uint8)
 
 
+# ---------------------------------------------------------------------------
+# Phase 04: independent notehead fixtures
+# ---------------------------------------------------------------------------
+
+def draw_notehead(
+    image: np.ndarray,
+    x: float,
+    y: float,
+    kind: str = "filled",
+    staff_space: float = 16.0,
+    stem: bool = False,
+    beam: bool = False,
+    ledger: bool = False,
+    angle: float = -20.0,
+) -> None:
+    """Draw a notehead with geometric primitives (never a detector template).
+
+    Args:
+        image: White-background grayscale page (ink = 0).
+        x, y: Head centre in page coordinates.
+        kind: ``"filled"`` (quarter/eighth) or ``"hollow"`` (half/whole).
+        staff_space: Staff spacing ``u``.
+        stem: Draw an up-stem from the right edge of the head.
+        beam: Draw a short horizontal beam at the stem top.
+        ledger: Draw a ledger line through the head.
+        angle: Ellipse rotation; real noteheads are slightly slanted.
+    """
+    if kind not in {"filled", "hollow"}:
+        raise ValueError(f"unsupported notehead kind: {kind}")
+
+    u = float(staff_space)
+    centre = (int(round(x)), int(round(y)))
+    axes = (max(2, int(round(0.68 * u))), max(1, int(round(0.50 * u))))
+
+    if ledger:
+        half = max(2, int(round(1.6 * u)))
+        thickness = max(1, int(round(0.10 * u)))
+        cv2.line(
+            image,
+            (centre[0] - half, centre[1]),
+            (centre[0] + half, centre[1]),
+            0,
+            thickness,
+            cv2.LINE_8,
+        )
+
+    if kind == "filled":
+        cv2.ellipse(image, centre, axes, angle, 0, 360, 0, -1, cv2.LINE_8)
+    else:
+        cv2.ellipse(image, centre, axes, angle, 0, 360, 0, -1, cv2.LINE_8)
+        ring = max(1, int(round(0.18 * u)))
+        inner = (max(1, axes[0] - ring), max(1, axes[1] - ring))
+        cv2.ellipse(image, centre, inner, angle, 0, 360, 255, -1, cv2.LINE_8)
+
+    if stem or beam:
+        stem_x = int(round(x + 0.55 * u))
+        stem_top = int(round(y - 3.2 * u))
+        thickness = max(1, int(round(0.12 * u)))
+        cv2.line(image, (stem_x, centre[1]), (stem_x, stem_top), 0, thickness)
+
+        if beam:
+            beam_end = int(round(stem_x + 2.2 * u))
+            beam_thickness = max(1, int(round(0.28 * u)))
+            cv2.line(
+                image,
+                (stem_x, stem_top),
+                (beam_end, stem_top),
+                0,
+                beam_thickness,
+            )
+
+
+def draw_quarter_rest(image: np.ndarray, x: float, y: float, staff_space: float) -> None:
+    """Draw a quarter-rest-like zigzag, roughly 2u tall."""
+    u = float(staff_space)
+    points = np.array(
+        [
+            [x - 0.25 * u, y - 1.0 * u],
+            [x + 0.30 * u, y - 0.35 * u],
+            [x - 0.10 * u, y + 0.10 * u],
+            [x + 0.28 * u, y + 0.75 * u],
+            [x - 0.25 * u, y + 1.05 * u],
+        ],
+        dtype=np.int32,
+    )
+    cv2.polylines(image, [points], False, 0, max(1, int(round(0.35 * u))))
+
+
+def draw_rest(
+    image: np.ndarray,
+    x: float,
+    y: float,
+    staff_space: float,
+    kind: str = "half",
+) -> None:
+    """Draw a half or whole rest (a filled rectangle)."""
+    u = float(staff_space)
+    width = max(3, int(round(1.2 * u)))
+    height = max(2, int(round(0.45 * u)))
+    x0 = int(round(x - width / 2))
+    if kind == "half":
+        y0 = int(round(y))
+    elif kind == "whole":
+        y0 = int(round(y - height))
+    elif kind == "quarter":
+        draw_quarter_rest(image, x, y, staff_space)
+        return
+    else:
+        raise ValueError(f"unsupported rest kind: {kind}")
+    cv2.rectangle(image, (x0, y0), (x0 + width, y0 + height), 0, -1)
+
+
+def draw_augmentation_dot(
+    image: np.ndarray, x: float, y: float, staff_space: float
+) -> None:
+    """Draw an augmentation dot in a space."""
+    radius = max(1, int(round(0.16 * staff_space)))
+    cv2.circle(image, (int(round(x)), int(round(y))), radius, 0, -1)
+
+
+def draw_accidental(
+    image: np.ndarray, x: float, y: float, staff_space: float, kind: str = "sharp"
+) -> None:
+    """Draw a sharp, flat or natural glyph at ``(x, y)``."""
+    u = float(staff_space)
+    thickness = max(1, int(round(0.14 * u)))
+    if kind == "sharp":
+        half_h = int(round(0.85 * u))
+        dx = int(round(0.30 * u))
+        for offset in (-dx, dx):
+            cv2.line(
+                image,
+                (int(x) + offset, int(y) - half_h),
+                (int(x) + offset, int(y) + half_h),
+                0,
+                thickness,
+            )
+        for offset in (-int(round(0.35 * u)), int(round(0.30 * u))):
+            cv2.line(
+                image,
+                (int(x) - dx, int(y) + offset),
+                (int(x) + dx, int(y) + offset),
+                0,
+                thickness,
+            )
+    elif kind == "flat":
+        cv2.line(
+            image,
+            (int(x), int(y) - int(0.8 * u)),
+            (int(x), int(y) + int(0.4 * u)),
+            0,
+            thickness,
+        )
+        cv2.ellipse(
+            image,
+            (int(x) + int(0.18 * u), int(y) + int(0.4 * u)),
+            (int(0.22 * u), int(0.28 * u)),
+            0,
+            0,
+            360,
+            0,
+            max(1, thickness),
+        )
+    elif kind == "natural":
+        dx = int(round(0.22 * u))
+        half_h = int(round(0.8 * u))
+        for offset in (-dx, dx):
+            cv2.line(
+                image,
+                (int(x) + offset, int(y) - half_h),
+                (int(x) + offset, int(y) + half_h),
+                0,
+                thickness,
+            )
+        for offset in (-int(round(0.25 * u)), int(round(0.25 * u))):
+            cv2.line(
+                image,
+                (int(x) - dx, int(y) + offset),
+                (int(x) + dx, int(y) + offset),
+                0,
+                thickness,
+            )
+    else:
+        raise ValueError(f"unsupported accidental: {kind}")
+
+
+def make_notehead_score(
+    staff_space: int = 16,
+    systems: int = 1,
+    notes: list[dict] | None = None,
+    clefs: tuple[str | None, str | None] | None = None,
+) -> tuple[np.ndarray, list[dict]]:
+    """Draw a grand staff with independently drawn noteheads.
+
+    Returns:
+        ``(image, ground_truth)`` where every ground-truth record contains
+        ``x``, ``y``, ``type`` (``"filled"``/``"hollow"``), ``staff``
+        (``"upper"``/``"lower"``), ``system`` (1-based) and the optional
+        ``stem`` / ``beam`` / ``ledger`` flags used when drawing.
+
+    Notes are placed after the clef/time-signature zone so the detector's
+    clef exclusion cannot hide a legitimate fixture. If ``notes`` is None a
+    small mixed set is drawn.
+    """
+    u = float(staff_space)
+    measure_width = 9.0 * u
+    x_left = 40
+    system_height = 2.0 * 4.0 * u + 6.5 * u
+
+    image = make_score_image(
+        systems=systems,
+        staff_space=staff_space,
+        measures=4,
+        margin_left=x_left,
+        margin_top=50,
+        clefs=clefs,
+    )
+
+    staff_tops: list[tuple[int, float, float]] = []
+    for system_index in range(systems):
+        top = 50.0 + system_index * (system_height + 11.0 * u)
+        staff_tops.append((system_index + 1, top, top + 4.0 * u + 6.5 * u))
+
+    if notes is None:
+        notes = [
+            {"x_u": 6.5, "y_u": 2.0, "type": "filled", "staff": "upper"},
+            {"x_u": 10.5, "y_u": 1.5, "type": "filled", "staff": "upper"},
+            {"x_u": 12.0, "y_u": 3.0, "type": "hollow", "staff": "upper"},
+            {"x_u": 8.0, "y_u": 2.5, "type": "hollow", "staff": "lower"},
+        ]
+
+    ground_truth: list[dict] = []
+    for index, note in enumerate(notes):
+        staff = note.get("staff", "upper")
+        system_index = int(note.get("system", 1)) - 1
+        if not 0 <= system_index < len(staff_tops):
+            raise ValueError(f"note references missing system {system_index + 1}")
+        _system_id, upper_top, lower_top = staff_tops[system_index]
+        staff_top = upper_top if staff == "upper" else lower_top
+
+        x = float(x_left) + float(note.get("x_u", 6.5 + index * 2.0)) * u
+        y = staff_top + float(note.get("y_u", 2.0)) * u
+        kind = note.get("type", "filled")
+        stem = bool(note.get("stem", False))
+        beam = bool(note.get("beam", False))
+        ledger = bool(note.get("ledger", False))
+        angle = float(note.get("angle", -20.0))
+
+        draw_notehead(
+            image,
+            x,
+            y,
+            kind=kind,
+            staff_space=u,
+            stem=stem,
+            beam=beam,
+            ledger=ledger,
+            angle=angle,
+        )
+        ground_truth.append(
+            {
+                "x": x,
+                "y": y,
+                "type": kind,
+                "staff": staff,
+                "system": system_index + 1,
+                "stem": stem,
+                "beam": beam,
+                "ledger": ledger,
+            }
+        )
+
+    return image, ground_truth
+
+
 def make_score_image(
     systems: int = 1,
     staff_space: int = 16,

@@ -1,4 +1,4 @@
-"""Demo pipeline: preprocessing, staff geometry and clef identification.
+"""Demo pipeline: preprocessing, staff geometry, clefs, noteheads and pitches.
 
 Runs the completed phases on ``samples/score.png`` and reports the detected
 structure in the terminal. Detection logic lives entirely in ``src/``; this
@@ -13,10 +13,14 @@ Outputs:
 - ``output/binary.png``            binarized page (inverted for viewing)
 - ``output/debug/staff_geometry.png``
 - ``output/debug/clefs.png``
+- ``output/debug/notehead_*.png``  seven Phase 04 debug images
+- ``output/clean/notehead_clean_*.png`` page/staff/system clean overlays
 - one Matplotlib figure with the preprocessing and detection overlays
 """
 
 from __future__ import annotations
+
+from collections import Counter
 
 import cv2
 import matplotlib.pyplot as plt
@@ -29,6 +33,20 @@ from src.clef_detector import (
 )
 from src.image_processor import preprocess_image, save_binary_image
 from src.models import PageGeometry
+from src.notehead_detector import (
+    NoteheadDetectionResult,
+    detect_noteheads_debug,
+    draw_noteheads,
+    notehead_table,
+    save_notehead_clean_set,
+    save_notehead_debug,
+)
+from src.pitch_mapper import (
+    NotePitch,
+    map_page_pitches,
+    pitch_summary,
+    pitch_table,
+)
 from src.staff_detector import (
     detect_staff_geometry,
     draw_staff_geometry,
@@ -39,6 +57,8 @@ IMAGE_PATH = "samples/score.png"
 BINARY_PATH = "output/binary.png"
 STAFF_DEBUG_PATH = "output/debug/staff_geometry.png"
 CLEF_DEBUG_PATH = "output/debug/clefs.png"
+NOTEHEAD_DEBUG_DIR = "output/debug"
+NOTEHEAD_CLEAN_DIR = "output/clean"
 
 
 def _to_rgb(image: np.ndarray) -> np.ndarray:
@@ -95,6 +115,102 @@ def print_clef_summary(page: PageGeometry) -> None:
     )
 
 
+def print_notehead_summary(
+    page: PageGeometry,
+    result: NoteheadDetectionResult,
+) -> None:
+    """Print per-staff filled/hollow counts plus coordinate/confidence samples."""
+    noteheads = result.noteheads
+    filled = sum(head.notehead_type == "filled" for head in noteheads)
+    hollow = len(noteheads) - filled
+
+    print(
+        f"Noteheads: {len(noteheads)} "
+        f"({filled} filled, {hollow} hollow)"
+    )
+    for staff in page.iter_staves():
+        staff_filled = sum(
+            head.notehead_type == "filled" for head in staff.noteheads
+        )
+        staff_hollow = len(staff.noteheads) - staff_filled
+        print(
+            f"  Staff {staff.staff_id}: {len(staff.noteheads)} heads "
+            f"({staff_filled} filled, {staff_hollow} hollow)"
+        )
+
+    sources = Counter(head.source for head in noteheads)
+    if sources:
+        rendered = ", ".join(
+            f"{name}={count}" for name, count in sorted(sources.items())
+        )
+        print(f"  sources: {rendered}")
+
+    reasons = Counter(item.reason for item in result.rejected)
+    if reasons:
+        rendered = ", ".join(
+            f"{name}={count}" for name, count in sorted(reasons.items())
+        )
+        print(f"  rejected: {rendered}")
+
+    if noteheads:
+        print("  samples:")
+        for row in notehead_table(noteheads[:5]):
+            evidence = row["evidence"]
+            parts = ", ".join(
+                f"{name}={evidence[name]:.2f}"
+                for name in (
+                    "template_score",
+                    "component_score",
+                    "contour_score",
+                )
+                if name in evidence
+            )
+            suffix = f" [{parts}]" if parts else ""
+            print(
+                f"    id={row['notehead_id']} staff={row['staff_id']} "
+                f"measure={row['measure_index']} {row['notehead_type']} "
+                f"at ({row['center_x']:.1f}, {row['center_y']:.1f}) "
+                f"confidence={row['confidence']:.2f} "
+                f"source={row['source']}{suffix}"
+            )
+
+
+def print_pitch_summary(pitches: list[NotePitch]) -> None:
+    """Print clef/letter/octave statistics and a few identified pitches."""
+    summary = pitch_summary(pitches)
+    print(
+        f"Pitches: {summary['count']} "
+        f"({summary['ambiguous']} ambiguous, "
+        f"{summary['ledger_notes']} ledger-line notes)"
+    )
+    if not pitches:
+        return
+
+    clefs = ", ".join(
+        f"{name}={count}" for name, count in summary["by_clef"].items()
+    )
+    letters = ", ".join(
+        f"{name}={count}" for name, count in summary["by_letter"].items()
+    )
+    print(f"  clefs: {clefs}")
+    print(f"  letters: {letters}")
+    print(
+        f"  octaves: {summary['octave_min']}..{summary['octave_max']}, "
+        f"mean confidence {summary['mean_confidence']:.3f}"
+    )
+    print("  samples:")
+    for row in pitch_table(pitches[:10]):
+        flag = " ambiguous" if row["ambiguous"] else ""
+        print(
+            f"    id={row['notehead_id']} staff={row['staff_id']} "
+            f"system={row['system_id']} {row['pitch']} "
+            f"clef={row['clef']} at "
+            f"({row['center_x']:.1f}, {row['center_y']:.1f}) "
+            f"ledger={row['ledger_lines']}"
+            f"{flag}"
+        )
+
+
 def save_debug_visualizations(
     staff_drawing: np.ndarray,
     clef_drawing: np.ndarray,
@@ -111,6 +227,7 @@ def show_results(
     binary: np.ndarray,
     staff_drawing: np.ndarray,
     clef_drawing: np.ndarray,
+    notehead_drawing: np.ndarray,
 ) -> None:
     """Show preprocessing and detection overlays in one figure."""
     fig, axes = plt.subplots(2, 3, figsize=(20, 10))
@@ -121,14 +238,13 @@ def show_results(
         (axes[0, 2], binary, "Binary (Inverted)", "gray"),
         (axes[1, 0], _to_rgb(staff_drawing), "Staff Geometry", None),
         (axes[1, 1], _to_rgb(clef_drawing), "Clef Detection", None),
+        (axes[1, 2], _to_rgb(notehead_drawing), "Noteheads", None),
     ]
 
     for axis, image, title, cmap in panels:
         axis.imshow(image, cmap=cmap)
         axis.set_title(title)
         axis.axis("off")
-
-    axes[1, 2].axis("off")
 
     plt.tight_layout()
     plt.show()
@@ -145,6 +261,8 @@ def main() -> int:
 
     page = detect_staff_geometry(binary)
     detect_clefs(binary, page)
+    notehead_result = detect_noteheads_debug(binary, page)
+    pitches = map_page_pitches(page)
 
     print(f"Loaded: {IMAGE_PATH}")
     print(f"Binary saved: {BINARY_PATH}")
@@ -153,16 +271,48 @@ def main() -> int:
     print_page_summary(page)
     print_staff_details(page)
     print_clef_summary(page)
+    print_notehead_summary(page, notehead_result)
+    print_pitch_summary(pitches)
 
     staff_drawing = draw_staff_geometry(original, page)
     clef_drawing = draw_clefs(original, page, binary=binary)
+    notehead_drawing = draw_noteheads(
+        original,
+        page,
+        rejected=notehead_result.rejected,
+        show_rejected=True,
+    )
     staff_path, clef_path = save_debug_visualizations(
         staff_drawing, clef_drawing
     )
+    notehead_paths = save_notehead_debug(
+        notehead_result,
+        original,
+        page,
+        output_dir=NOTEHEAD_DEBUG_DIR,
+    )
+    clean_paths = save_notehead_clean_set(
+        original,
+        page,
+        output_dir=NOTEHEAD_CLEAN_DIR,
+    )
     print(f"Staff overlay: {staff_path}")
     print(f"Clef overlay: {clef_path}")
+    print("Notehead debug images:")
+    for name, path in notehead_paths.items():
+        print(f"  {name}: {path}")
+    print("Clean notehead images:")
+    for name, path in clean_paths.items():
+        print(f"  {name}: {path}")
 
-    show_results(original, grayscale, binary, staff_drawing, clef_drawing)
+    show_results(
+        original,
+        grayscale,
+        binary,
+        staff_drawing,
+        clef_drawing,
+        notehead_drawing,
+    )
 
     return 0
 

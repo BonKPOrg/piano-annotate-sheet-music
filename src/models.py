@@ -57,6 +57,60 @@ class Measure:
 
 
 @dataclass
+class Notehead:
+    """One detected notehead in page coordinates (Phase 04).
+
+    ``bbox`` uses the project-wide inclusive convention
+    ``(left, top, right, bottom)``, so
+    ``width = right - left + 1`` and ``height = bottom - top + 1``.
+    """
+
+    notehead_id: int
+    staff_id: int
+    system_id: int
+    measure_index: int | None
+    center_x: float
+    center_y: float
+    bbox: tuple[int, int, int, int]
+    notehead_type: str  # "filled" | "hollow"
+    confidence: float
+    source: str  # "component" | "contour" | "template" | "fused"
+    evidence: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def width(self) -> int:
+        return int(self.bbox[2] - self.bbox[0] + 1)
+
+    @property
+    def height(self) -> int:
+        return int(self.bbox[3] - self.bbox[1] + 1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "notehead_id": int(self.notehead_id),
+            "staff_id": int(self.staff_id),
+            "system_id": int(self.system_id),
+            "measure_index": (
+                int(self.measure_index)
+                if self.measure_index is not None
+                else None
+            ),
+            "center_x": round(float(self.center_x), 2),
+            "center_y": round(float(self.center_y), 2),
+            "bbox": [int(v) for v in self.bbox],
+            "width": int(self.width),
+            "height": int(self.height),
+            "notehead_type": self.notehead_type,
+            "confidence": round(float(self.confidence), 3),
+            "source": self.source,
+            "evidence": {
+                key: round(float(value), 3)
+                for key, value in self.evidence.items()
+            },
+        }
+
+
+@dataclass
 class StaffGeometry:
     """One detected staff (five lines) and its page context."""
 
@@ -73,6 +127,8 @@ class StaffGeometry:
     clef_confidence: float = 0.0
     clef_source: str = "unknown"
     clef_conflict: bool = False
+    # Filled in by Phase 04.
+    noteheads: list[Notehead] = field(default_factory=list)
 
     @property
     def top(self) -> float:
@@ -108,6 +164,7 @@ class StaffGeometry:
             "clef_confidence": round(float(self.clef_confidence), 3),
             "clef_source": self.clef_source,
             "clef_conflict": bool(self.clef_conflict),
+            "noteheads": [head.to_dict() for head in self.noteheads],
         }
 
 

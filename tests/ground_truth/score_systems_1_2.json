@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "status": "pending_manual_annotation",
+  "image": "samples/score.png",
+  "image_width": 717,
+  "image_height": 861,
+  "coordinate_system": "page pixels; origin top-left; x increases right; y increases down; coordinates are notehead centres",
+  "scope_systems": [
+    1,
+    2
+  ],
+  "annotator": null,
+  "annotated_at": null,
+  "note_count": 0,
+  "notes": []
+}
