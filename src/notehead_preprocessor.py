@@ -98,6 +98,29 @@ def _as_uint8_mask(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return (mask > 0).astype(np.uint8) * 255
 
 
+def _horizontal_run_lengths(ink: np.ndarray) -> np.ndarray:
+    """Return, per pixel, the length of its horizontal ink run.
+
+    ``ink`` is a boolean array. Pixels that are not inked get ``0``. A staff
+    line yields runs hundreds of pixels long, a beam tens, and a notehead
+    only a handful (its widest row is roughly ``1.2u``). This separates
+    line/beam ink from notehead ink inside the same row.
+    """
+    height, width = ink.shape
+    lengths = np.zeros((height, width), dtype=np.int32)
+
+    padded = np.zeros((height, width + 2), dtype=np.int8)
+    padded[:, 1:-1] = (ink > 0)
+    transitions = np.diff(padded, axis=1)
+    starts = np.argwhere(transitions == 1)
+    ends = np.argwhere(transitions == -1)
+
+    for (row, start), (_row, end) in zip(starts, ends):
+        lengths[row, start:end] = end - start
+
+    return lengths
+
+
 # ---------------------------------------------------------------------------
 # Band extraction
 # ---------------------------------------------------------------------------
@@ -157,10 +180,11 @@ def build_line_mask(
     """Build the staff/ledger/beam suppression mask for one band.
 
     Horizontal morphology finds thin long strokes (staff lines and beams).
-    Rows near known ``line_y`` are also included when their ink coverage is
-    high enough, which repairs small gaps in a faint 1 px line. Ledger lines
-    are optional heuristic support: they sharpen the mask but are never a
-    mandatory filter.
+    Rows near known ``line_y`` are also repaired when their ink coverage is
+    high enough, but only on pixels that belong to a long horizontal run — so
+    a faint line gap is bridged without erasing the noteheads that share the
+    row. Ledger lines are optional heuristic support: they sharpen the mask
+    but are never a mandatory filter.
     """
     if band.size == 0:
         raise ValueError("band is empty")
@@ -195,6 +219,16 @@ def build_line_mask(
     band_tol = max(0, int(round(0.15 * u)))
     coverage_threshold = 0.30
 
+    # Row coverage alone cannot decide erasure: in a dense beamed passage the
+    # notehead rows themselves carry 35-45 % ink and would be wiped full width,
+    # deleting heads before any detection channel sees them. Only ink that
+    # belongs to a long horizontal stroke is line/beam ink, so the repair fill
+    # is gated per pixel by the length of its horizontal run. Compact notehead
+    # ink (runs of a few pixels) survives, and the same length scale that
+    # detects a line (``notehead_line_kernel_u``) defines "long here".
+    min_run = max(3, int(round(config.notehead_line_kernel_u * u)))
+    run_lengths: np.ndarray | None = None
+
     if line_y:
         reference = np.asarray(line_y, dtype=float)
         for row in range(height):
@@ -204,8 +238,11 @@ def build_line_mask(
             lo = max(0, row - band_tol)
             hi = min(height, row + band_tol + 1)
             for neighbour in range(lo, hi):
-                if coverage[neighbour] >= coverage_threshold:
-                    mask[neighbour, :] = 255
+                if coverage[neighbour] < coverage_threshold:
+                    continue
+                if run_lengths is None:
+                    run_lengths = _horizontal_run_lengths(band > 0)
+                mask[neighbour, run_lengths[neighbour] >= min_run] = 255
 
     # Ledger lines are already in the horizontal opening when strong. When
     # the heuristic supplies explicit x bounds, add only that span.

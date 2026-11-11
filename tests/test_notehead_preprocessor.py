@@ -120,6 +120,92 @@ def test_build_line_mask_adds_explicit_ledger_span():
 
 
 # ---------------------------------------------------------------------------
+# Dense-row regression: notehead ink must survive staff-line suppression
+# ---------------------------------------------------------------------------
+
+#
+# A staff line is one long horizontal run; a notehead is a compact blob whose
+# widest row is only a few pixels. The fixtures below make the *row* look like
+# a line (>= 30 % ink coverage) while the heads in it stay compact, which is
+# the interaction that used to erase whole rows of noteheads.
+
+def dense_filled_heads_band(head_y: int = 28, width: int = 200) -> np.ndarray:
+    """Seven filled heads in one row, plus a full-width staff line on it."""
+    band = np.zeros((60, width), dtype=np.uint8)
+    for x in (20, 45, 70, 95, 120, 145, 170):
+        cv2.ellipse(band, (x, head_y), (7, 6), 0, 0, 360, 255, -1)
+    band[head_y, :] = 255  # the staff line crossing every head
+    return band
+
+
+def test_dense_row_line_mask_keeps_filled_notehead_ink():
+    band = dense_filled_heads_band()
+    original = band.copy()
+    mask = build_line_mask(band, [28.0], origin_y=0, staff_space=16)
+    working = remove_lines_from_band(band, mask)
+
+    # Row 27 carries 45 % ink, so the old row rule wiped it across the band.
+    assert (band[27] > 0).mean() >= 0.30
+    assert working[27, 95] == 255  # head ink just above the line survives
+    assert working[29, 95] == 255  # and just below it
+    assert working[26, 70] == 255
+    # The line itself, away from any head, is still removed.
+    assert mask[28, 5] == 255
+    assert working[28, 5] == 0
+    assert np.array_equal(band, original)
+
+
+def test_dense_row_line_mask_keeps_beamed_notehead_ink():
+    band = np.zeros((70, 200), dtype=np.uint8)
+    band[10:13, 20:181] = 255  # beam
+    for x in (20, 45, 70, 95, 120, 145, 170):
+        cv2.line(band, (x, 11), (x, 34), 255, 2)  # stems
+        cv2.ellipse(band, (x, 30), (7, 5), 0, 0, 360, 255, -1)  # heads
+
+    mask = build_line_mask(band, [22.0, 38.0], origin_y=0, staff_space=16)
+    working = remove_lines_from_band(band, mask)
+
+    # Rows 27-29 are inside the heads and above the 30 % coverage gate.
+    assert (band[28] > 0).mean() >= 0.30
+    assert np.count_nonzero(working[25:35, 88:103]) > 20
+    assert working[28, 95] == 255
+    # The beam is a long run and is still suppressed.
+    assert mask[11, 100] == 255
+    assert working[11, 100] == 0
+
+
+def test_dense_row_line_mask_keeps_hollow_ring_evidence():
+    band = np.zeros((60, 200), dtype=np.uint8)
+    band[14:17, 20:181] = 255  # beam above the chord
+    for x in (25, 45, 65, 85, 105, 125, 145, 165, 185):
+        cv2.ellipse(band, (x, 28), (7, 6), 0, 0, 360, 255, 2)  # hollow rings
+        cv2.line(band, (x + 7, 15), (x + 7, 40), 255, 2)  # stem on the right
+    band[28, :] = 255  # staff line through the ring walls
+
+    mask = build_line_mask(band, [28.0], origin_y=0, staff_space=16)
+    working = remove_lines_from_band(band, mask)
+
+    assert (band[24] > 0).mean() >= 0.30  # ring walls + stems: old rule fired
+    ring = working[21:36, 77:94]
+    assert np.count_nonzero(ring) >= 10  # arcs above/below the line survive
+    assert working[24, 79] == 255  # upper-left arc (row would be wiped before)
+    assert working[33, 85] == 255  # lower arc under the line
+    assert working[25, 85] == 0  # interior stays open: still a hollow ring
+    assert working[31, 85] == 0
+
+
+def test_line_mask_still_clears_plain_staff_rows():
+    band = np.zeros((60, 200), dtype=np.uint8)
+    band[28, :] = 255
+    cv2.ellipse(band, (95, 28), (7, 6), 0, 0, 360, 255, -1)
+
+    mask = build_line_mask(band, [28.0], origin_y=0, staff_space=16)
+
+    assert mask[28, 5] == 255
+    assert mask[28, 195] == 255
+
+
+# ---------------------------------------------------------------------------
 # Stem and beam masks
 # ---------------------------------------------------------------------------
 
@@ -227,8 +313,29 @@ def test_prepare_staff_band_populates_all_arrays():
 def test_prepare_staff_band_preserves_page_binary():
     binary, staff = first_staff()
     before = binary.copy()
-    prepare_staff_band(binary, staff)
+    state = prepare_staff_band(binary, staff)
 
+    assert np.array_equal(binary, before)
+    # Every derived array is a copy, not a view into the page binary.
+    state.restored[:] = 255
+    state.suppressed[:] = 0
+    state.line_mask[:] = 255
+    assert np.array_equal(binary, before)
+
+
+def test_prepare_staff_band_on_synthetic_fixture_still_clears_lines():
+    binary, staff = first_staff()
+    before = binary.copy()
+    band, (_x, _y) = extract_staff_band(binary, staff)
+    state = prepare_staff_band(binary, staff)
+
+    # The fixture is staff lines and barlines only, so nothing may survive;
+    # if this fixture ever gains noteheads, the check is "almost nothing".
+    assert np.count_nonzero(state.restored) <= 0.01 * np.count_nonzero(band)
+    for line in staff.line_y:
+        row = int(round(line - state.origin[1]))
+        if 0 <= row < state.restored.shape[0]:
+            assert (state.restored[row] > 0).mean() < 0.1
     assert np.array_equal(binary, before)
 
 

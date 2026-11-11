@@ -5,8 +5,8 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phases 01–05 implemented and tested; real-image notehead/pitch validation still pending because the manual annotation template is empty
-> **Last revised:** 2026-11-11 — Phase 05 (pitch identification): 239 collected, 238 passed, 1 xfailed known limitation; 75 new synthetic-geometry tests; real pitch accuracy not claimed
+> **Current Status:** Phases 01–05 implemented and tested; real-image notehead metrics measured on systems 1–2 against the human annotation set (F1 0.846 after Fix 1); real pitch accuracy still not claimed
+> **Last revised:** 2026-11-11 — Phase 04 Fix 1 (preserve notehead ink during staff-line removal): 244 collected, 243 passed, 1 xfailed known limitation; detection F1 0.835 → 0.846 on the frozen annotation set; real pitch accuracy not claimed
 
 ---
 
@@ -216,8 +216,8 @@ Use a diatonic index instead of ad-hoc letter tables:
 - [x] Activate virtual environment.
 - [x] Install dependencies.
 - [x] Create `requirements.txt`.
-- [ ] Initialize Git repository.
-- [ ] Create `.gitignore` (`.venv/`, `__pycache__/`, `output/`).
+- [x] Initialize Git repository.
+- [x] Create `.gitignore` (`.venv/`, `__pycache__/`, `output/`).
 
 ### 00.2. Project Structure
 
@@ -492,7 +492,7 @@ margin (≈0.12) remains decisive.
 
 **Objective:** Detect filled and hollow noteheads, including chords and ledger-line notes, without confusing stems, beams, rests, dots, clefs or text.
 
-**Implementation status:** **Implemented, audited, tested and equipped with an independent ground-truth workflow** (2026-11-11), following the approved Hybrid Detection baseline. The modules, templates, configuration, tests, annotation tool and evaluator exist, and the demo pipeline now runs Phases 01→05. Two items remain genuinely open: manual ground truth for two complete systems of `samples/score.png` (the template is empty, so real precision/recall/F1 is pending) and reliable separation of *overlapping same-`x`* chord seconds (`0.5u`), which can still merge when their ink touches (tracked by a strict `xfail`). Residual beam and one hollow false positive are documented in 04.7. See 04.6 for the verified detector evidence and 04.8 for the Step 6 annotation/evaluation workflow.
+**Implementation status:** **Implemented, audited, tested, equipped with an independent ground-truth workflow and now measured on the real image** (2026-11-11), following the approved Hybrid Detection baseline. The modules, templates, configuration, tests, annotation tool and evaluator exist, and the demo pipeline now runs Phases 01→05. Two complete systems of `samples/score.png` are human-annotated (116 notes, staff IDs 1–4) and evaluated; Fix 1 (04.10) recovered all seven staff-1 missed heads. Remaining open items: reliable separation of *overlapping same-`x`* chord seconds (`0.5u`), which can still merge when their ink touches (tracked by a strict `xfail`), beam-wedge false positives (C3) and hollow/ledger-line detection. See 04.6 for the verified detector evidence, 04.8 for the Step 6 workflow, 04.9 for the error analysis and 04.10 for Fix 1.
 
 ### 04.0. Implementation Plan (approved baseline)
 
@@ -655,9 +655,9 @@ A clean output set is also written under `output/clean/`: `notehead_clean_page.p
 - [x] `detect_noteheads()` attaches noteheads to staves, returns a sorted flat list, and survives JSON serialisation.
 - [x] `main.py` runs Phases 01→04, prints per-staff note counts/types, and writes the three result PNGs plus the four preprocessing PNGs.
 - [x] Clean page/staff/system overlays are written under `output/clean/` without labels or staff bands; detailed mode is preserved.
-- [x] All 37 Phase 01–03 tests still pass; ≥ 25 new tests pass (127 Phase 04 tests: 21 preprocessor + 69 detector + 37 independent evaluation; 164 total, 163 passed, 1 xfailed known limitation).
+- [x] All 37 Phase 01–03 tests still pass; ≥ 25 new tests pass (132 Phase 04 tests after Fix 1: 26 preprocessor + 69 detector + 37 independent evaluation; full suite 244 total, 243 passed, 1 xfailed known limitation).
 - [ ] Synthetic recall ≥ 95%; zero false positives on the negative fixtures; chord seconds separated. — Recall and negatives are verified (14/14, 0 FP), but *overlapping* chord seconds can still merge; see 04.6.
-- [ ] Two-system manual ground truth documents precision/recall; every failure is categorised. — **Pending**: the annotation template exists but contains zero notes; the evaluator reports PENDING. No metrics are invented.
+- [x] Two-system manual ground truth documents precision/recall; every failure is categorised. — Done: 116 human notes (staff IDs 1–4), detection P 0.748 / R 0.974 / F1 0.846 after Fix 1, and every pre-fix error categorised in 04.9. Only the two annotated systems are covered.
 - [x] Independent annotation format, annotation tool, evaluator and evaluator tests exist; real evaluation is blocked only on human annotations (04.8).
 - [x] `to-do.md` and `PROJECT_CONTEXT.md` updated for Phase 04; Phase 05 was subsequently implemented in 05.5.
 
@@ -720,7 +720,7 @@ A clean output set is also written under `output/clean/`: `notehead_clean_page.p
 - [x] Original binary is byte-identical before and after detection (copy-only guarantee).
 - [x] Audit regression tests: padded contour ring, template-margin classification, stem-fragment rejection, containment duplicate suppression, clean style, staff/system selection and clean-set outputs.
 - [x] Step 5 regression tests: stacked-third stem-width fix (fails when reverted to `0.8u`) and containment chord-exemption ordering (fails when the exemption follows the containment rejection).
-- [ ] Real sample: recall and false-positive review per system. — **Pending** (manual two-system audit not reliable at `u = 6 px`).
+- [ ] Real sample: recall and false-positive review per system. — Partly done: systems 1–2 (staff IDs 1–4) are audited against human annotation; systems 3–5 are not annotated, so their recall/FP review is still outstanding at `u = 6 px`.
 
 **Acceptance Criteria:**
 
@@ -776,7 +776,7 @@ The detector was audited stage by stage on `samples/score.png` (not assumed corr
 
 - `src/notehead_evaluation.py` — annotation schema, loader, one-to-one matching and metrics. It does not import the detector; predictions only need `center_x`, `center_y`, `staff_id`, `notehead_type`.
 - `tests/ground_truth/README.md` — annotation format, coordinate rules, workflow and matching policy.
-- `tests/ground_truth/score_systems_1_2.json` — empty `pending_manual_annotation` template for systems 1–2 (both staves). No notes are fabricated.
+- `tests/ground_truth/score_systems_1_2.json` — created as an empty `pending_manual_annotation` template, then completed **by hand** (`status="complete"`, 116 notes: 110 filled, 6 hollow, staff IDs 1–4). No note was generated from detector output.
 - `tools/annotate_noteheads.py` — `init`, `preview` and interactive `annotate`.
 - `tools/evaluate_noteheads.py` — guarded real-image evaluator/report writer.
 - `tests/test_notehead_evaluation.py` — 37 independent evaluator tests.
@@ -799,7 +799,59 @@ The detector was audited stage by stage on `samples/score.png` (not assumed corr
 
 **Test result:** 164 collected, 163 passed, 1 xfailed (pre-existing same-`x` 0.5u limitation), 0 failed/skipped/errors. The 37 new tests cover exact/within/outside tolerance, inclusive boundary, configurable tolerance, duplicate predictions, multiple possible matches, one-to-one reuse, deterministic ties, different staff IDs, type mismatch, per-type metrics, empty GT/predictions, zero-denominator edge cases, prediction/`Notehead` contracts, JSON round-trip/readiness and malformed annotation documents. The annotation GUI was smoke-tested headlessly through its edit/save/complete-guard methods; no desktop session is claimed. The complete-file CLI path was smoke-tested on a temporary independent synthetic fixture (4/4, P/R/F1=1.000) to verify JSON/text/overlay writing; this is not real accuracy.
 
-**Real evaluation status:** **pending**. `tests/ground_truth/score_systems_1_2.json` has `status="pending_manual_annotation"` and zero notes. Running the evaluator reports PENDING and writes no metrics. The real sample remains 398 detections (387 filled, 11 hollow), reported as counts only; no threshold was tuned against unverified annotations.
+**Real evaluation status:** **completed for systems 1–2** (04.9/04.10). `tests/ground_truth/score_systems_1_2.json` is a human-completed `status="complete"` set of 116 notes, so the evaluator ran and wrote metrics, text and overlay under `output/evaluation/`. No threshold was tuned against the annotation set at any point.
+
+**Step 6 execution check (2026-11-11, later superseded):** at the time of the check the file was still an empty pending template (0 notes, no scoped staff annotated) and `output/evaluation/` did not exist. It was subsequently annotated by a human and evaluated; see 04.9.
+
+### 04.9. Real-Image Error Analysis (2026-11-11)
+
+**Input:** the human annotation set (116 notes: 110 filled, 6 hollow; staff IDs 1–4) and the detector run on `samples/score.png`. No detection source, threshold or annotation was changed during the analysis.
+
+**Pre-fix baseline:** 138 predictions in scope (136 filled, 2 hollow) → detection TP 106 / FP 32 / FN 10 (P 0.768, R 0.914, F1 0.835), classification F1 0.819, filled F1 0.837, hollow F1 0.250, mean matched centre distance 1.28 px.
+
+**Findings** (full report: `output/evaluation/score_systems_1_2_error_analysis.md`; evidence crops in `output/evaluation/crops/`): every error was reproduced with pixel instrumentation of `prepare_staff_band`, the three masks, the candidate channels and per-row ink coverage.
+
+| Cause | Errors | Evidence |
+| --- | --- | --- |
+| **C1** line-mask row erasure in dense beamed rows | 7 FN (6 total, 1 partial) on staff 1 | rows 119–123 hit 35–45 % coverage against the 30 % gate, so rows 119–124 were masked full width; restored ink in the six GT windows was **0 px** (originals 47–55 px) |
+| **C2** hollow chord on ledger lines at x ≈ 240 | 3 FN + 2 type errors | ledger-line erasure plus hole-closing on restoration; two of three rings merge into one blob whose centre crosses the staff-3/4 midpoint |
+| **C3** slanted beam wedges | 25 of 32 FP | curved wedge components (aspect 1.57–2.40, fill 0.55–0.75, w 7–12) fail the `aspect ≥ 2.4` / `fill ≤ 0.70` / `width ≥ 1.5u` beam-mask gates |
+| text/numeral FP | 4 FP | tempo "7" plus the two time-signature "2" digits, repeated |
+| single ambiguity | 1 FP | `(130.0, 317.0)` — flagged for human review, not classified automatically |
+
+**Classification of each error:** confirmed detector error (the large majority), plus one case listed as ambiguous/needing human review. No error was attributed to a ground-truth omission without visual evidence.
+
+**Recommended order (adopted):** fix C1 first (04.10), then re-derive beam gates, add a text/time-signature region guard, make the hollow hole test ledger-aware, and get a human ruling on the ambiguous FP.
+
+### 04.10. Fix 1 — Preserve Notehead Ink During Staff-Line Removal (2026-11-11)
+
+**Scope:** only the C1 preprocessing defect. No detector source, threshold, beam-rejection, text filtering, hollow-classification or evaluation change; no ground truth change; Phase 05 not started.
+
+**Root cause:** `build_line_mask` repaired rows near a known `line_y` with `mask[neighbour, :] = 255`. Whenever a row's ink coverage reached 30 %, the whole row was erased across the band — including the notehead pixels that made up most of that ink.
+
+**Fix:** the row repair is now gated per pixel by horizontal run length. New helper `_horizontal_run_lengths(band > 0)` returns the length of each pixel's horizontal ink run (computed once per band, lazily). A row is masked only where its run is `≥ notehead_line_kernel_u · u` (12 px at `u = 6`) — the same length scale used to detect a line. Measured on staff 1: real line rows keep **0** pixels unmasked, while the six previously erased heads retain 35–39 of their original ~50 px, and rows 119/120/123 keep only their compact notehead/stem ink instead of the full 651-px width. `build_stem_mask`, `build_beam_mask`, `restore_notehead_ink` and the ledger block are unchanged, so stem/beam suppression and hollow-ring handling keep their own paths.
+
+**Files changed:** `src/notehead_preprocessor.py` (`_horizontal_run_lengths`, run-gated repair in `build_line_mask`, updated docstring/comment) and `tests/test_notehead_preprocessor.py` (5 new tests). Nothing else.
+
+**New tests (independent drawn fixtures, not detector output):** filled head on a full-width line keeps its off-line ink; beamed heads in a 35–45 % coverage row survive while the beam is still masked; hollow ring crossed by a line keeps its arcs **and** stays hollow; blank-paper line columns are still cleared; on the synthetic fixture the lines are still removed and the page binary stays byte-identical (mutation of `restored`/`suppressed`/`line_mask` cannot reach it).
+
+**Before / after on the frozen annotation set:**
+
+| Metric | Before | After | Delta |
+| --- | --- | --- | --- |
+| Predictions in scope | 138 (136 filled, 2 hollow) | 151 (149 filled, 2 hollow) | +13 |
+| Detection TP / FP / FN | 106 / 32 / 10 | 113 / 38 / 3 | +7 / +6 / −7 |
+| Detection P / R / F1 | 0.768 / 0.914 / 0.835 | 0.748 / 0.974 / 0.846 | −0.020 / +0.060 / +0.011 |
+| Classification F1 | 0.819 | 0.831 | +0.012 |
+| Filled F1 (TP/FP/FN) | 0.837 (103/33/7) | 0.849 (110/39/0) | +0.012 |
+| Hollow F1 (TP/FP/FN) | 0.250 (1/1/5) | 0.250 (1/1/5) | 0.000 |
+| Mean matched distance | 1.28 px | 1.247 px | −0.03 px |
+
+**Error delta:** all seven staff-1 filled misses are recovered (filled FN = 0) and **0** previous FPs disappear. The 6 new FPs are new detections, not shifts of recovered notes, and all six sit on the thick slanted 16th-note beams of staff 1 at `(199.0, 122.0)`, `(220.5, 124.5)`, `(233.0, 126.0)`, `(380.0, 122.0)`, `(401.5, 124.5)`, `(413.0, 126.0)` — confirmed by 10× crops. They are C3 (beam rejection), which this task explicitly leaves to a separate fix.
+
+**Remaining after Fix 1:** 3 hollow ledger-line FN, 2 type errors, 38 FP (beam wedges plus the text/numeral cases), and one FP awaiting a human ruling. Hollow F1 is unchanged because C2 was out of scope.
+
+**Test result:** `python -m pytest` → **244 collected, 243 passed, 1 xfailed** (the pre-existing same-`x` 0.5u chord limitation); `tests/test_notehead_preprocessor.py` now has 26 tests.
 
 ---
 
@@ -850,7 +902,7 @@ The detector was audited stage by stage on `samples/score.png` (not assumed corr
 - [x] Correct octave, including B/C boundaries.
 - [x] Correct results for both clefs and ledger lines.
 - [x] Ambiguous positions are flagged, not silently accepted.
-- [ ] Real-image pitch accuracy verified against human annotations. — **Pending** (Phase 04 ground truth is also pending).
+- [ ] Real-image pitch accuracy verified against human annotations. — **Pending**: Phase 04 notehead ground truth now exists for two systems, but no human-verified notehead/pitch pairs have been produced, so pitch accuracy is still unmeasured.
 
 ### 05.5. Implementation (2026-11-11)
 
@@ -1167,11 +1219,11 @@ Example:
 
 | Phase | Description | Status |
 | --- | --- | --- |
-| 00 | Project Initialization | Partial (Git repository exists, but Phase 04 changes uncommitted; no `README.md`; dependencies installed) |
+| 00 | Project Initialization | Partial (Git repository exists with a clean working tree; no `README.md`; dependencies installed) |
 | 01 | Image Preprocessing | Implementation done (threshold 200 verified, 50/50 lines); 01.7 unit tests and minor debug/doc checkboxes pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Done (21 tests; 5 treble / 5 bass on `samples/score.png`) |
-| 04 | Notehead Detection | Implemented, audited, Step 5 tested and Step 6 evaluation workflow added (127 Phase 04 tests; suite 164 collected / 163 passed / 1 xfailed known limitation; synthetic 14/14; real two-system GT template pending/empty) |
+| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (132 Phase 04 tests; full suite 244 collected / 243 passed / 1 xfailed known limitation; synthetic 14/14; real detection F1 0.846 after Fix 1; beam FPs and hollow/ledger detection still weak) |
 | 05 | Pitch Identification | Implemented and tested (75 synthetic tests; 239 collected / 238 passed / 1 xfailed; real pitch accuracy pending, no manual GT) |
 | 06 | Accidental Detection | Not started (blocked on fixture) |
 | 07 | Note Annotation | Not started |
@@ -1201,14 +1253,14 @@ Example:
 
 - `pytest` 9.2 is installed and declared in `requirements.txt`; `tests/` and `pytest.ini` exist.
 - `Pillow` 13 is available (via Matplotlib) and must be declared in `requirements.txt` when Phase 07 starts.
-- The project is now a Git repository; Phase 04 changes are uncommitted.
+- The project is a Git repository with a clean working tree and a `.gitignore`.
 - `save_binary_image()` writes `255 - binary` for viewing, while the in-memory binary keeps foreground = 255.
 - `preprocess_image()` now defaults to a fixed inverse threshold of 200. Otsu is still available but loses 18 of 50 staff lines on the sample.
 - Phase 02 verified on the sample: 50 lines, 10 staves, 5 systems, `u` = 6 px, measures per system = `[3, 6, 5, 5, 5]` (24 total, matching the printed system numbers 1/4/10/15/20).
 - `samples/score.png` contains 5 systems and 10 staves, not a single grand staff. Phases 02 and 03 now assume N systems.
 - The sample has no key signature and only isolated inline accidentals (at least one sharp observed in the system-2 bass staff), so Phase 06 still requires a dedicated fixture and an exhaustive accidental inventory.
-- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 127 tests (21 preprocessor + 69 detector + 37 evaluation); Phase 05 adds 75 pitch tests; suite total 239 collected (238 passed, 1 xfailed known limitation).
-- Step 6 adds an independent annotation/evaluation workflow. `tests/ground_truth/score_systems_1_2.json` is an empty pending template; `tools/evaluate_noteheads.py` correctly reports PENDING and no real precision/recall/F1 exists yet.
+- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 132 tests (26 preprocessor after Fix 1 + 69 detector + 37 evaluation); Phase 05 adds 75 pitch tests; suite total 244 collected (243 passed, 1 xfailed known limitation).
+- Step 6 adds an independent annotation/evaluation workflow. `tests/ground_truth/score_systems_1_2.json` was later completed by a human (116 notes, staff IDs 1–4) and evaluated: detection P 0.748 / R 0.974 / F1 0.846 after Fix 1; `tools/evaluate_noteheads.py` still reports PENDING for an empty/draft file.
 - Phase 05 maps all 398 detected heads to natural pitches (150 treble / 248 bass; 151 ambiguous; 140 ledger-line positions). These are geometry outputs, not pitch-accuracy measurements; no manual pitch ground truth exists.
 - The annotation GUI uses a desktop Matplotlib backend; it was smoke-tested headlessly, but a human annotation session has not been run.
 - Annotation must use Pillow, because `cv2.putText` cannot render `♯ ♭ ♮`.
