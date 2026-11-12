@@ -38,8 +38,11 @@ from src.notehead_preprocessor import StaffBand, prepare_staff_band
 from src.staff_detector import detect_staff_geometry
 from tests.fixtures import (
     draw_augmentation_dot,
+    draw_clef,
     draw_notehead,
     draw_rest,
+    draw_tempo_marking,
+    draw_time_signature,
     make_notehead_score,
     make_score_image,
 )
@@ -1798,3 +1801,355 @@ def test_sample_staff3_gt61_hollow_chord_top_belongs_to_staff_3():
         )
         assert len(lower_matches) == 1
         assert lower_matches[0].notehead_type == "hollow"
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: tempo digits and time-signature numerals are not noteheads
+# ---------------------------------------------------------------------------
+
+def _clef_score(u: int = 16):
+    """Synthetic grand staff with clefs, so measure 1's notation zone is real."""
+    image = make_score_image(systems=1, staff_space=u, clefs=("treble", "bass"))
+    lower_top = 50 + 4.0 * u + 6.5 * u
+    draw_clef(image, "treble", 40 + 1.5 * u, 50, u)
+    draw_clef(image, "bass", 40 + 1.5 * u, lower_top, u)
+    return image
+
+
+def _detect_page(image):
+    binary = binarize_image(image, threshold=200)
+    page = detect_clefs(binary, detect_staff_geometry(binary))
+    return detect_noteheads_debug(binary, page)
+
+
+def test_tempo_marking_digits_are_not_noteheads():
+    u = 16
+    image = _clef_score(u)
+    boxes = draw_tempo_marking(image, 40 + 1.0 * u, 50 - 1.6 * u, u)
+
+    result = _detect_page(image)
+
+    for left, top, right, bottom in boxes:
+        centre_x = (left + right) / 2.0
+        centre_y = (top + bottom) / 2.0
+        assert not nearby(result.noteheads, centre_x, centre_y, tolerance=2.0)
+
+
+def test_time_signature_numerals_are_not_noteheads():
+    u = 16
+    image = _clef_score(u)
+    x = 40 + 6.0 * u
+    draw_time_signature(image, x, 50, u)
+
+    result = _detect_page(image)
+
+    assert not nearby(result.noteheads, x, 50 + 1.0 * u, tolerance=2.5)
+    assert not nearby(result.noteheads, x, 50 + 3.0 * u, tolerance=2.5)
+
+
+def test_genuine_head_after_time_signature_survives():
+    u = 16
+    image = _clef_score(u)
+    draw_time_signature(image, 40 + 6.0 * u, 50, u)
+    x, y = 40 + 11.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "filled", u)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=3.0)) == 1
+
+
+def test_genuine_head_below_tempo_marking_survives():
+    u = 16
+    image = _clef_score(u)
+    draw_tempo_marking(image, 40 + 1.0 * u, 50 - 1.6 * u, u)
+    x, y = 40 + 9.0 * u, 50 + 1.5 * u
+    draw_notehead(image, x, y, "filled", u)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=3.0)) == 1
+
+
+def test_ledger_note_under_notation_text_survives():
+    u = 16
+    image = _clef_score(u)
+    draw_tempo_marking(image, 40 + 1.0 * u, 50 - 1.6 * u, u)
+    x, y = 40 + 9.0 * u, 50 - 1.0 * u
+    draw_notehead(image, x, y, "filled", u, ledger=True)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=3.0)) == 1
+
+
+def test_stacked_chord_at_measure_start_survives():
+    u = 16
+    image = _clef_score(u)
+    x = 40 + 6.0 * u
+    upper = (x, 50 + 2.0 * u)
+    lower = (x, 50 + 3.0 * u)
+    draw_notehead(image, *upper, "filled", u)
+    draw_notehead(image, *lower, "filled", u)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, *upper, tolerance=2.5)) == 1
+    assert len(nearby(result.noteheads, *lower, tolerance=2.5)) == 1
+
+
+def test_chord_second_at_measure_start_survives():
+    u = 16
+    image = _clef_score(u)
+    lower = (40 + 6.0 * u, 50 + 2.0 * u)
+    upper = (40 + 6.7 * u, 50 + 1.5 * u)  # engraved second: 0.5u up, 0.7u right
+    draw_notehead(image, *lower, "filled", u)
+    draw_notehead(image, *upper, "filled", u)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, *lower, tolerance=2.5)) == 1
+    assert len(nearby(result.noteheads, *upper, tolerance=2.5)) == 1
+
+
+def test_hollow_head_at_measure_start_survives():
+    u = 16
+    image = _clef_score(u)
+    x, y = 40 + 6.5 * u, 50 + 1.5 * u
+    draw_notehead(image, x, y, "hollow", u)
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=2.5)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Fix 5: beam-bar rejection must not cost genuine noteheads
+# ---------------------------------------------------------------------------
+
+def _draw_beam_bar(
+    image: np.ndarray,
+    x: float,
+    y: float,
+    u: float,
+    width_u: float = 2.4,
+    height_u: float = 0.9,
+    gap_u: float = 0.0,
+    slant_u: float = 0.0,
+) -> None:
+    """Draw the short bar that stem suppression leaves of a slanted beam.
+
+    No notehead is drawn: this is pure beam ink. ``gap_u`` punches a blank
+    column through the middle, which is what suppression does to a bar that a
+    stem crosses.
+    """
+    left = int(round(x - 0.5 * width_u * u))
+    top = int(round(y - 0.5 * height_u * u))
+    width = int(round(width_u * u))
+    height = max(2, int(round(height_u * u)))
+    right = left + width
+    offset = int(round(slant_u * u))
+    points = np.array(
+        [
+            [left, top],
+            [right, top + offset],
+            [right, top + offset + height],
+            [left, top + height],
+        ],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(image, [points], 0)
+    if gap_u > 0:
+        gap_left = int(round(x - 0.5 * gap_u * u))
+        gap_right = gap_left + max(1, int(round(gap_u * u)))
+        image[
+            max(0, top - offset - 2):top + height + abs(offset) + 2,
+            gap_left:gap_right,
+        ] = 255
+
+
+def _beamed_row(
+    image: np.ndarray, positions, u: float, slant_u: float = 0.0
+) -> None:
+    """Draw heads, up-stems and one beam through the stems' tops."""
+    stem_top = None
+    stem_xs = []
+    for x, y in positions:
+        draw_notehead(image, x, y, "filled", u)
+        stem_x = int(round(x + 0.55 * u))
+        stem_xs.append(stem_x)
+        stem_top = int(round(y - 3.2 * u))
+        cv2.line(image, (stem_x, int(round(y))), (stem_x, stem_top), 0,
+                 max(1, int(round(0.12 * u))))
+    cv2.line(
+        image,
+        (stem_xs[0], stem_top),
+        (stem_xs[-1], stem_top + int(round(slant_u * u))),
+        0,
+        max(2, int(round(0.28 * u))),
+    )
+
+
+def test_rejects_slanted_beam_bar_without_notehead():
+    """A 3u-wide slanted bar is rejected, even around a head-sized window."""
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    # 2.6u x 0.9u bar, tilted like the slanted 16th-note beams.
+    points = np.array([[40, 45], [82, 40], [82, 52], [40, 57]], dtype=np.int32)
+    cv2.fillPoly(ink, [points], 255)
+    candidate = make_candidate(61, 48, width=18, height=12)
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert accepted == []
+    assert outgoing_reason(rejected) == "beam_fragment"
+
+
+def test_rejects_beam_bar_split_by_stem_suppression():
+    """A bar broken by suppression keeps one sparse component and is rejected."""
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.rectangle(ink, (40, 34), (68, 45), 255, -1)
+    # A wide blank column crossing every row but the last keeps the two halves
+    # joined while making the component sparse, as stem suppression does.
+    ink[34:45, 51:66] = 0
+    # Fused evidence: a template-only candidate of this shape is already
+    # caught by the earlier orientation gate, so this exercises the bar gate.
+    candidate = make_candidate(
+        54, 39, width=18, height=12, channels=("template", "component")
+    )
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert accepted == []
+    assert outgoing_reason(rejected) == "beam_fragment"
+
+
+def test_keeps_heads_at_different_positions_along_one_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    positions = [
+        (40 + 6.0 * u, 50 + 2.0 * u),
+        (40 + 9.0 * u, 50 + 1.5 * u),
+        (40 + 12.0 * u, 50 + 1.0 * u),
+        (40 + 15.0 * u, 50 + 0.5 * u),
+    ]
+    _beamed_row(image, positions, u, slant_u=1.0)
+
+    result = _detect_page(image)
+
+    for x, y in positions:
+        assert len(nearby(result.noteheads, x, y, tolerance=3.5)) == 1, (x, y)
+
+
+def test_keeps_hollow_head_under_a_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 10.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "hollow", u)
+    stem_x = int(round(x + 0.55 * u))
+    stem_top = int(round(y - 3.2 * u))
+    cv2.line(image, (stem_x, int(round(y))), (stem_x, stem_top), 0,
+             max(1, int(round(0.12 * u))))
+    cv2.line(image, (stem_x, stem_top),
+             (stem_x + int(round(2.4 * u)), stem_top + int(round(0.5 * u))), 0,
+             max(2, int(round(0.28 * u))))
+
+    result = _detect_page(image)
+
+    matches = nearby(result.noteheads, x, y, tolerance=3.0)
+    assert len(matches) == 1
+    assert matches[0].notehead_type == "hollow"
+
+
+def test_keeps_chord_attached_to_one_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 9.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "filled", u)
+    draw_notehead(image, x, y - u, "filled", u)
+    stem_x = int(round(x + 0.55 * u))
+    stem_top = int(round(y - 4.2 * u))
+    cv2.line(image, (stem_x, int(round(y))), (stem_x, stem_top), 0,
+             max(1, int(round(0.12 * u))))
+    cv2.line(image, (stem_x, stem_top),
+             (stem_x + int(round(2.2 * u)), stem_top), 0,
+             max(2, int(round(0.28 * u))))
+
+    result = _detect_page(image)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=2.5)) == 1
+    assert len(nearby(result.noteheads, x, y - u, tolerance=2.5)) == 1
+
+
+def test_rejects_beam_bar_on_a_ledger_line():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 13.0 * u, 50 + 6.0 * u
+    cv2.line(image, (int(x - 1.8 * u), int(y)), (int(x + 1.8 * u), int(y)), 0,
+             max(1, int(round(0.10 * u))))
+    _draw_beam_bar(image, x, y - 0.6 * u, u, width_u=2.4, height_u=0.8)
+
+    result = _detect_page(image)
+
+    assert not nearby(result.noteheads, x, y - 0.6 * u, tolerance=1.2 * u)
+
+
+def test_beam_bar_gate_keeps_a_wide_head_merged_with_beam_ink():
+    """Unit-level: a head merged with beam ink stays dense and head-wide."""
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    # Head at (80, 40) with a beam stroke joined to its upper-right edge; the
+    # component is wide but the middle rows still measure a head-wide run.
+    cv2.ellipse(ink, (80, 40), (11, 8), -20, 0, 360, 255, -1)
+    cv2.line(ink, (80, 34), (128, 22), 255, 5)
+    band = make_band(ink)
+    candidate = make_candidate(80, 40, width=18, height=12)
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: band})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+def test_beam_bar_gate_rejects_wide_shallow_bar_but_keeps_head():
+    u = 16.0
+    bar = np.zeros((90, 180), dtype=np.uint8)
+    bar[35:44, 60:100] = 255  # 2.5u x 0.56u stroke
+    band = make_band(bar)
+    candidate = make_candidate(80, 40, width=18, height=12)
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: band})
+
+    assert accepted == []
+    assert outgoing_reason(rejected) == "beam_fragment"
+
+    head_ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(head_ink, (80, 40), (11, 8), -20, 0, 360, 255, -1)
+    head = make_candidate(80, 40, width=18, height=12)
+    head.diagnostics["staff_space"] = u
+    accepted_head, rejected_head = filter_candidates(
+        [head], {1: make_band(head_ink)}
+    )
+
+    assert rejected_head == []
+    assert len(accepted_head) == 1
+
+
+def test_rejects_narrow_stem_column_without_notehead():
+    """A 0.5u-wide column is a stem/elbow, never a head (min width 0.83u)."""
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.rectangle(ink, (79, 20), (86, 62), 255, -1)  # 8 x 43 px column
+    candidate = make_candidate(
+        82, 41, width=18, height=13, channels=("template", "component")
+    )
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert accepted == []
+    assert outgoing_reason(rejected) == "fragment"

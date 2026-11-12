@@ -252,5 +252,42 @@ class DetectionConfig:
     notehead_fragment_max_window_fill: float = 0.35
     notehead_fragment_narrow_window_fill: float = 0.30
 
+    # Numeral / notation-text guard. Tempo marks are a horizontal run of
+    # small glyphs above a system's top staff; genuine high notes there sit
+    # on a staff or ledger line, so line support separates the two.
+    notehead_tempo_zone_gap_u: float = 1.0
+    notehead_tempo_glyph_min_height_u: float = 0.25
+    notehead_tempo_glyph_max_height_u: float = 2.2
+    notehead_tempo_glyph_max_width_u: float = 2.5
+    notehead_tempo_row_gap_u: float = 1.0
+    notehead_tempo_row_min_glyphs: int = 3
+    # Time signatures are two numerals stacked right after a barline (or,
+    # for the first measure, right after the clef). Their ink column is
+    # narrow but reaches across every inter-line space, from the top to the
+    # bottom staff line, which no single head or chord does. Within such a
+    # column a rejected candidate must also be a narrow, stretched component.
+    notehead_numeral_zone_u: float = 3.0
+    notehead_numeral_column_merge_gap_u: float = 0.5
+    notehead_numeral_column_min_width_px: int = 3
+    notehead_numeral_column_max_width_u: float = 2.0
+    notehead_numeral_column_min_height_u: float = 3.2
+    notehead_numeral_min_component_height_u: float = 1.35
+    notehead_numeral_max_component_width_u: float = 1.6
+
+    # Beam-bar guard (Fix 5). Stem suppression cuts a slanted beam into short
+    # bars whose window is head-sized. The ink through a bar's own middle rows
+    # is a continuous stroke wider than any notehead, while a genuine head
+    # keeps a head-wide run even where a beam touches its box. The flat/narrow
+    # branches cover horizontal beam bars and stem-like columns respectively.
+    notehead_beam_bar_min_run_u: float = 1.5
+    notehead_beam_bar_min_width_u: float = 1.55
+    notehead_beam_bar_max_height_u: float = 1.25
+    notehead_beam_bar_max_density: float = 0.6
+    notehead_flat_bar_min_width_u: float = 1.2
+    notehead_flat_bar_max_height_u: float = 0.6
+    notehead_flat_bar_min_aspect: float = 1.8
+    notehead_narrow_column_max_width_u: float = 0.65
+    notehead_narrow_column_min_height_u: float = 1.6
+
 
 DEFAULT_CONFIG = DetectionConfig()

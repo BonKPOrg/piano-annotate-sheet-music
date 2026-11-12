@@ -254,6 +254,93 @@ def draw_accidental(
         raise ValueError(f"unsupported accidental: {kind}")
 
 
+# ---------------------------------------------------------------------------
+# Notation text and numerals (Fix 4)
+# ---------------------------------------------------------------------------
+
+def _paste_glyph(
+    image: np.ndarray, glyph: np.ndarray, x: float, y: float
+) -> tuple[int, int, int, int]:
+    """Paste glyph ink so its bounding box is centred on ``(x, y)``."""
+    ys, xs = np.where(glyph < 200)
+    if xs.size == 0:
+        raise ValueError("empty glyph")
+    ink = glyph[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    height, width = ink.shape
+    left = int(round(x - (width - 1) / 2.0))
+    top = int(round(y - (height - 1) / 2.0))
+    if top < 0 or left < 0:
+        raise ValueError("glyph does not fit inside the image")
+    if top + height > image.shape[0] or left + width > image.shape[1]:
+        raise ValueError("glyph does not fit inside the image")
+    patch = image[top:top + height, left:left + width]
+    image[top:top + height, left:left + width] = np.minimum(patch, ink)
+    return (left, top, left + width - 1, top + height - 1)
+
+
+def draw_glyph(
+    image: np.ndarray,
+    char: str,
+    x: float,
+    y: float,
+    staff_space: float = 16.0,
+    height_u: float = 1.9,
+) -> tuple[int, int, int, int]:
+    """Draw one text glyph centred on ``(x, y)``; return its page bbox."""
+    u = float(staff_space)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    thickness = max(1, int(round(0.14 * u)))
+    # Calibrate the font scale from its own metrics so the drawn ink really
+    # is ``height_u`` staff spaces tall regardless of the OpenCV build.
+    (_unit_width, unit_height), _baseline = cv2.getTextSize(
+        char, font, 1.0, thickness
+    )
+    scale = height_u * u / float(max(1, unit_height))
+    (text_width, text_height), _baseline = cv2.getTextSize(
+        char, font, scale, thickness
+    )
+    pad = max(2, int(round(0.4 * u)))
+    canvas = np.full((text_height + 2 * pad, text_width + 2 * pad), 255, np.uint8)
+    cv2.putText(
+        canvas, char, (pad, pad + text_height), font, scale, 0, thickness, cv2.LINE_AA
+    )
+    return _paste_glyph(image, canvas, x, y)
+
+
+def draw_time_signature(
+    image: np.ndarray,
+    x: float,
+    staff_top: float,
+    staff_space: float = 16.0,
+    upper: str = "4",
+    lower: str = "4",
+) -> list[tuple[int, int, int, int]]:
+    """Draw the two stacked numerals of a time signature."""
+    u = float(staff_space)
+    return [
+        draw_glyph(image, upper, x, staff_top + 1.0 * u, u),
+        draw_glyph(image, lower, x, staff_top + 3.0 * u, u),
+    ]
+
+
+def draw_tempo_marking(
+    image: np.ndarray,
+    x: float,
+    y: float,
+    staff_space: float = 16.0,
+    glyphs: str = "J=75",
+    advance_u: float = 0.95,
+) -> list[tuple[int, int, int, int]]:
+    """Draw a horizontal tempo/metronome text run centred on ``y``."""
+    u = float(staff_space)
+    boxes: list[tuple[int, int, int, int]] = []
+    for index, char in enumerate(glyphs):
+        boxes.append(
+            draw_glyph(image, char, x + index * advance_u * u, y, u, height_u=1.6)
+        )
+    return boxes
+
+
 def make_notehead_score(
     staff_space: int = 16,
     systems: int = 1,

@@ -1,7 +1,7 @@
 # PROJECT_CONTEXT.md
 
 > **Purpose:** Primary handoff document for new AI coding sessions.
-> **Last verified:** 2026-11-12, against the actual source files and a live pytest run (264 collected: 263 passed, 1 xfailed known limitation).
+> **Last verified:** 2026-11-12, against the actual source files and a live pytest run (281 collected: 280 passed, 1 xfailed known limitation).
 > **Read this file first, then `to-do.md`, then the source code.**
 
 ## Quick Facts
@@ -9,17 +9,17 @@
 | Item | Verified value |
 | --- | --- |
 | Project name | `piano-note-detector` (working directory: `annotate_sheet_music`) |
-| Current phase | Phase 05 pitch identification implemented and tested; real-image notehead validation measured on systems 1–2 (detection P 0.795 / R 1.000 / F1 0.885 after Fixes 1–3) |
+| Current phase | Phase 05 pitch identification implemented and tested; real-image notehead validation measured on systems 1–2 (detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5) |
 | Target public API | `annotate_sheet_music()` — **not implemented yet** |
-| Test suite | 264 collected: 263 passed, 1 xfailed known limitation (`pytest 9.2.0`) |
+| Test suite | 281 collected: 280 passed, 1 xfailed known limitation (`pytest 9.2.0`) |
 | Sample input | `samples/score.png`, 717 × 861 BGR PNG |
 | Staff spacing `u` | 6 px (measured on the sample) |
 | Page structure | 5 systems, 10 staves, 50 staff lines, 24 measures |
 | Clefs on the sample | 5 treble + 5 bass, all via template matching |
-| Noteheads on the sample | 388 detected (367 filled, 21 hollow); only systems 1–2 are human-validated, where 6/6 hollow GT are matched plus 1 hollow FP |
-| Pitches on the sample | 388 mapped from geometry (161 treble-clef, 227 bass-clef); 135 flagged ambiguous, 137 ledger-line notes; no pitch accuracy claim |
+| Noteheads on the sample | 311 detected (290 filled, 21 hollow); only systems 1–2 are human-validated, where 6/6 hollow GT are matched plus 1 hollow FP |
+| Pitches on the sample | 311 mapped from geometry (150 treble-clef, 161 bass-clef); 96 flagged ambiguous, 94 ledger-line notes; no pitch accuracy claim |
 | Evaluation | Independent one-to-one evaluator + annotation tools; `tests/ground_truth/score_systems_1_2.json` is a human-completed 116-note set (staff IDs 1–4) with measured metrics in §5.27–§5.29 |
-| Repository | Git repository (`git log` has commits); working tree contains uncommitted Fix 1–3 changes |
+| Repository | Git repository (`git log` has commits); working tree contains uncommitted Fix 1–4 changes |
 | README | Does **not** exist |
 
 ---
@@ -360,7 +360,7 @@ Still not present: `README.md`, `tests/conftest.py`, `accidental_detector.py`, `
 ### 3.12. Phase 04 tests and templates
 
 - `tests/test_notehead_preprocessor.py` — 26 tests: band shape/offset/clipping, copy-only guarantees, line/ledger masks, stem/beam masks, suppression, row-limited restoration, debug files, validation, and five dense-row regressions (filled head on a line, beamed heads, hollow ring arcs, plain-line clearing, synthetic fixture).
-- `tests/test_notehead_detector.py` — 89 tests: template loading, each channel, fusion/evidence (including hollow-template precedence), filters (including stem-fragment and beam-fragment rejection), anisotropic NMS plus containment-based duplicate suppression and chord preservation, association/ownership/lattice, end-to-end fixtures at `u = 6/12/16/24`, stems/beams/ledger/hollow, negatives (rests/dots/text/clefs/stem-only/beam-only), multi-system, serialization, tables, detailed/clean visualization and the seven debug PNGs. Step 5 adds hollow line/space/stem/broken-contour coverage, 0.5u/1u chord separation, multi-channel de-duplication, measure-boundary/overlapping-band ownership, inclusive bbox/`to_dict`, fusion precedence, clipped-band handling, and regression tests for the stem-width and containment fixes. Fix 2 adds nine beam/head tests. Fix 3 adds eleven: hole-channel hollow cases (no line, ledger, staff line, interrupted hole, stem, chord), filled-gap and extra-ledger negatives, split-hole merging, the narrow-loop split-cap guard, and a real-image GT[61]/GT[89]/GT[90] staff-ownership regression.
+- `tests/test_notehead_detector.py` — 89 tests: template loading, each channel, fusion/evidence (including hollow-template precedence), filters (including stem-fragment and beam-fragment rejection), anisotropic NMS plus containment-based duplicate suppression and chord preservation, association/ownership/lattice, end-to-end fixtures at `u = 6/12/16/24`, stems/beams/ledger/hollow, negatives (rests/dots/text/clefs/stem-only/beam-only), multi-system, serialization, tables, detailed/clean visualization and the seven debug PNGs. Step 5 adds hollow line/space/stem/broken-contour coverage, 0.5u/1u chord separation, multi-channel de-duplication, measure-boundary/overlapping-band ownership, inclusive bbox/`to_dict`, fusion precedence, clipped-band handling, and regression tests for the stem-width and containment fixes. Fix 2 adds nine beam/head tests. Fix 3 adds eleven: hole-channel hollow cases (no line, ledger, staff line, interrupted hole, stem, chord), filled-gap and extra-ledger negatives, split-hole merging, the narrow-loop split-cap guard, and a real-image GT[61]/GT[89]/GT[90] staff-ownership regression. Fix 4 adds eight numeral/text tests: tempo digits, stacked time-signature numerals, genuine heads near both, a ledger note under notation text, stacked and displaced chords at a measure start, and a hollow head at a measure start. Fix 5 adds nine beam-bar tests: slanted bars, sparse bars split by stem suppression, heads at four positions along one beam, a hollow head under a beam, a chord on one beam, a bar on a ledger line, a wide head merged with beam ink, and a narrow stem column.
 - `tools/generate_notehead_templates.py` — renders U+1D158 (filled) and U+1D157 (hollow) from Segoe UI Symbol into trimmed `128 × 126` ink PNGs. Offline only; no runtime font dependency.
 
 ### 3.13. `src/notehead_evaluation.py` — independent ground-truth evaluation
@@ -447,11 +447,11 @@ Ensures `src` and `tests` are importable and only `tests/` is collected.
 
 ## 4. Implementation Status
 
-Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 xfailed (known same-x 0.5u chord limitation).**
+Last verified 2026-11-12. **Actual pytest result: 281 collected, 280 passed, 1 xfailed (known same-x 0.5u chord limitation).**
 
 | Phase | Feature | Status | Implementation details | Remaining issues |
 | --- | --- | --- | --- | --- |
-| 00 | Environment and structure | Partial | Python 3.12.7 venv; `src/`, `tests/`, `samples/`, `output/`, `src/templates/`, `tools/`; deps installed; `requirements.txt`; `.gitignore`; Git repository, uncommitted Fix 1–3 and doc changes | Module skeleton incomplete; versions unpinned; Pillow not declared |
+| 00 | Environment and structure | Partial | Python 3.12.7 venv; `src/`, `tests/`, `samples/`, `output/`, `src/templates/`, `tools/`; deps installed; `requirements.txt`; `.gitignore`; Git repository, uncommitted Fix 1–4 and doc changes | Module skeleton incomplete; versions unpinned; Pillow not declared |
 | 01 | Image loading | Done | `load_image()` with BGR output and `FileNotFoundError` | No unit test |
 | 01 | Grayscale conversion | Done | `to_grayscale()` | No unit test |
 | 01 | Binarization | Done | Fixed inverse threshold 200 by default; Otsu optional | Otsu loses 18/50 lines on the sample; no unit tests for values/dimensions |
@@ -481,9 +481,9 @@ Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 x
 | 04 | Filters and NMS | Done | Size/aspect/fill/ink/orientation/beam/fragment gates; anisotropic `0.45u × 0.35u` suppression plus a `0.60u × 0.70u` containment pass (`≥0.40`) that keeps independent-evidence chord seconds at `dy ≥ 0.40u` | Same-x 0.5u seconds still merge; some beam/text fragments survive |
 | 04 | Association and ownership | Done | Band + lattice hard gates; near-tie body distance (`0.20u`) resolved by lattice then `staff_id`; measure assignment; sorted output | Default `0.3u` lattice tolerance is non-binding on an exact `0.5u` lattice |
 | 04 | Visualization and demo | Done | Detailed `draw_noteheads` retained; clean `render_noteheads` (boxes/centres only, solid vs dashed, staff/system selection); seven debug PNGs plus page/staff/system clean PNGs; `main.py` runs 01→05 | Detailed labels overlap in dense layouts; clean view is the inspection path |
-| 04 | Tests | Done | 152 tests (26 preprocessor + 89 detector + 37 independent evaluation); 264 total, 263 passed, 1 xfailed known limitation | Same-x 0.5u chord seconds merge; page-wide hollow classification outside systems 1–2 is unvalidated; no accidental FP fixture |
+| 04 | Tests | Done | 169 tests (26 preprocessor + 106 detector + 37 independent evaluation); 281 total, 280 passed, 1 xfailed known limitation | Same-x 0.5u chord seconds merge; page-wide hollow classification outside systems 1–2 is unvalidated; no accidental FP fixture |
 | 04 | Evaluation workflow | Done | Independent one-to-one evaluator (3.5 px default, same-staff, greedy minimum distance); annotation schema/loader; `init`/`preview`/`annotate` tool; guarded evaluation CLI with JSON/text/overlay outputs | Interactive GUI needs a human session; only smoke-tested headlessly |
-| 04 | Real-sample accuracy | Measured (systems 1–2) | Human annotation of staff IDs 1–4 complete (116 notes: 110 filled, 6 hollow). After Fix 3: detection/classification P 0.795 / R 1.000 / F1 0.885, filled F1 0.884, hollow F1 0.923, type errors 0. Page counts 388 heads (367 filled, 21 hollow) | Only two systems are annotated; 30 FPs remain and page-wide hollow classification outside systems 1–2 is unvalidated |
+| 04 | Real-sample accuracy | Measured (systems 1–2) | Human annotation of staff IDs 1–4 complete (116 notes: 110 filled, 6 hollow). After Fix 5: detection/classification P 0.975 / R 1.000 / F1 0.987, filled F1 0.991, hollow F1 0.923, type errors 0. Page counts 311 heads (290 filled, 21 hollow) | Only two systems are annotated; 3 FPs remain and page-wide hollow classification outside systems 1–2 is unvalidated |
 | 05 | Pitch mapping | Done | `classify_pitch` uses each staff's bottom line, `staff_space`, and detected clef; strict clef validation; ambiguity/confidence/ledger flags; `NotePitch` output | No accidental/key-signature awareness; real pitch accuracy unmeasured |
 | 05 | Demo integration | Done | `main.py` calls `map_page_pitches` after Phase 04 and prints counts, clef/letter distributions, octave range and 10 samples | Console output only; no pitch overlay image |
 | 05 | Tests | Done | 75 tests: all treble/bass lines and spaces, above/below, ledger lines, octave boundaries, rounding/ambiguity, clef selection, invalid inputs, serialization | No verified real-image pitch ground truth |
@@ -673,7 +673,7 @@ Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 x
 - **Tests added:** 23 new items in `tests/test_notehead_detector.py` (46 → 69): hollow in space/on line/with stem/broken contour, hollow ring accepted by filters, fused chord-second preservation, template duplicate suppression at chord depth, displaced chord second, same-x 0.5u known limitation (`xfail(strict=True)`), stacked third, clef rejection after Phase 03, text/stem-only/beam-only/empty-staff negatives, measure boundaries and outside rejection, overlapping-band single ownership, exactly-one-staff ownership, deterministic sort, inclusive bbox, `to_dict` rounding/evidence omission, fusion filled precedence, `u = 6` filled heads, and clipped top band.
 - **Final result:** 127 collected, 126 passed, 1 xfailed (the documented same-x 0.5u limitation), 0 failed, 0 skipped, 0 errors.
 - **Real-sample pipeline:** `main.py` still reports 5 systems, 10 staves, 50 lines, 5 treble + 5 bass clefs; Phase 04 reports 398 heads (387 filled, 11 hollow), sources `component=1, fused=300, template=97`, and writes all seven debug PNGs plus the clean page/staff/system set.
-- **Regression status:** the historical 442/429/13 and `fused=282/template=159` baseline predates the audit fixes and is intentionally not reproduced. The justified result at this audit stage was 398/387/11 with `fused=300/template=97`; Fix 1–3 later moved it to 388/367/21 (see §5.29).
+- **Regression status:** the historical 442/429/13 and `fused=282/template=159` baseline predates the audit fixes and is intentionally not reproduced. The justified result at this audit stage was 398/387/11 with `fused=300/template=97`; Fix 1–5 later moved it to 311/290/21 (see §5.31).
 - **Ground truth (as of Step 5):** no completed manual annotation dataset existed at that time. Step 6 built the workflow, and a human later completed the systems 1–2 annotation file, so real metrics now exist; see 5.27.
 
 ### 5.25. Phase 04 Step 6: Real-Image Ground-Truth Workflow (2026-11-11)
@@ -703,7 +703,7 @@ Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 x
 - **Rounding and ambiguity:** `residual_steps = |offset - rounded|`. A residual above `pitch_ambiguity_threshold_steps` (default `0.30`) marks the result `ambiguous`; confidence is `max(0, 1 - residual / 0.5)`. The pitch is still returned, so downstream stages always receive a value, but ambiguous notes are visible in `NotePitch.ambiguous` and the demo summary. Exact half-step ties round upward and are flagged (confidence `0.0`).
 - **Validation:** staff geometry must have at least two finite, strictly increasing line coordinates and a positive finite `staff_space`; noteheads must expose the required fields and match the staff's `staff_id` and `system_id`.
 - **Demo output:** `main.py` calls `map_page_pitches(page)` after Phase 04 and prints the pitch count, ambiguous/ledger counts, clef and letter distributions, octave range, mean confidence and ten sample records. It does not draw pitch labels yet.
-- **Real-sample result (at Phase 05 delivery):** 398 pitches were produced from the then-398 detected heads; clef split 150 treble / 248 bass, 151 ambiguous, 140 ledger-line notes, octaves 1–6. Fixes 1–3 later changed the page-wide count to 388 heads and 388 pitches (161 treble / 227 bass, 135 ambiguous, 137 ledger-line); see §5.29 and §11.4. These are geometry outputs, **not accuracy measurements**; no manual pitch ground truth exists.
+- **Real-sample result (at Phase 05 delivery):** 398 pitches were produced from the then-398 detected heads; clef split 150 treble / 248 bass, 151 ambiguous, 140 ledger-line notes, octaves 1–6. Fixes 1–5 later changed the page-wide count to 311 heads and 311 pitches (150 treble / 161 bass, 96 ambiguous, 94 ledger-line); see §5.31 and §11.4. These are geometry outputs, **not accuracy measurements**; no manual pitch ground truth exists.
 - **Tests:** `tests/test_pitch_mapper.py` adds 75 tests (see 3.18). Full suite at delivery: 239 collected, 238 passed, 1 xfailed known limitation; the current suite is 264/263/1 (see §7.4).
 - **Limitations:** no accidentals or key signatures (Phase 06), no duration/voice logic, and no real-image pitch accuracy claim. At `u = 6 px` a 1 px centre error is 0.33 step, so honest ambiguity flagging is important; the high real-sample ambiguous count reflects that, not a detection failure.
 
@@ -736,7 +736,7 @@ Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 x
 
 - **Scope:** the hollow ledger chord at `x ≈ 240` (GT[61] on staff 3; GT[89]/GT[90] on staff 4) and the related two type errors and ownership error. Fix 1 preprocessing, Fix 2 beam rejection, filled-head detection, chord-second policy, the annotation file and Phase 05 were untouched.
 - **Root cause:** three defects combined. (1) `_line_aware_fill` excluded staff rows but not ledger rows, so the shared ledger inflated hollow-ring fill. (2) The legacy hollow channel read only the suppressed/restored band; line erasure and closing destroyed the hole, two rings merged into one blob, and the top head's outer contour spread into the next chord head. (3) Ownership used exact `(d_body, lattice_error, staff_id)`; the detected top-head centre `(240.5, 309.5)` was 20 px below staff 3 and 19 px above staff 4, so a 1-px quantisation difference gave the head to staff 4.
-- **Fix:** a new `hole_proposals` channel reads the **unsuppressed** band and treats an enclosed background region as the primary hollow cue. Hole fragments separated only by known staff/ledger rows are merged when their union is at most `1.8u` wide. Every staff and ledger row on the page is excluded from fill/interior/wall measurements. A wall search may use ring strokes within `1.0 px` of a line, but the chosen top/bottom walls must be short strokes (`≤1.5u` run), and a candidate must have a head-sized box, an open interior, at least three inked ring sides, and adequate short-wall ink. A line-crossed head uses the higher `0.85` split fill cap. Fusion prefers the hole-measured bbox over a legacy outer contour for the same hollow head.
+- **Fix:** a new `hole_proposals` proposal source (tagged as the contour channel) reads the **unsuppressed** band and treats an enclosed background region as the primary hollow cue. Hole fragments separated only by known staff/ledger rows are merged when their union is at most `1.8u` wide. Every staff and ledger row on the page is excluded from fill/interior/wall measurements. A wall search may use ring strokes within `1.0 px` of a line, but the chosen top/bottom walls must be short strokes (`≤1.5u` run), and a candidate must have a head-sized box, an open interior, at least three inked ring sides, and adequate short-wall ink. A line-crossed head uses the higher `0.85` split fill cap. Fusion prefers the hole-measured bbox over a legacy outer contour for the same hollow head.
 - **Ownership:** all band/lattice-passing staves are retained. A staff within `notehead_owner_tie_u = 0.20u` of the minimum body distance is tied; the tie is resolved by lattice error, then lower `staff_id`. The rule is local pixel-quantisation handling, not a global threshold relaxation.
 - **Files changed:** `src/notehead_detector.py`, `src/notehead_preprocessor.py` (public `horizontal_run_lengths`), `src/config.py` (13 new fields), `tests/test_notehead_detector.py` (11 new tests). The ground-truth file was not modified.
 - **Before / after (frozen 116-note annotation set, 3.5 px):** predictions 144 (142F/2H) → 146 (139F/7H); detection TP/FP/FN 113/31/3 → **116/30/0**; detection P/R/F1 0.785/0.974/0.869 → **0.795/1.000/0.885**; classification F1 0.854 → **0.885**; type errors 2 → **0**; filled F1 0.873 → **0.884** (110/29/0); hollow F1 0.250 → **0.923** (6/1/0); mean matched distance 1.247 → 1.222 px.
@@ -744,6 +744,37 @@ Last verified 2026-11-12. **Actual pytest result: 264 collected, 263 passed, 1 x
 - **Remaining limitations:** 30 FPs in scope (29 filled, 1 hollow at `(131.0, 316.0)`), dominated by slanted beam wedges below staff 4, the two staff-1 beam stubs, and two numeral/text FPs. The page-wide hollow count is 21 but only the 7 in systems 1–2 were evaluated (6/6 GT plus 1 FP). Systems 3–5 still need annotation. The same-`x` `0.5u` chord-second limitation remains the single strict `xfail`.
 - **Tests:** 11 new (78 → 89 detector tests): hollow without a line, crossed by a ledger, crossed by a staff line, interrupted hole, attached stem, every head of a hollow chord, filled-gap negative, extra-line negative, split-hole merge, narrow-loop fill-cap guard, and the real-image GT[61]/GT[89]/GT[90] regression. Full suite: 264 collected, 263 passed, 1 xfailed.
 - **Evidence:** `output/evaluation/score_systems_1_2_report.txt`, `score_systems_1_2_metrics.json`, `score_systems_1_2_overlay.png`, and `crops/fix3_chord_x241.png`, `crops/gt_staff3_240_309.png`, `crops/fix3_chord_context.png`.
+
+### 5.30. Phase 04 Fix 4: Tempo/Time-Signature Numeral Guard (2026-11-12)
+
+- **Scope:** the three numeral false positives inside the annotated systems - the tempo digit `(92.0, 90.5)` on staff 1 and the time-signature `2` digits `(617.0, 275.0)` on staff 3 and `(618.0, 338.0)` on staff 4 - plus the page-wide `4/4` numeral `(66.0, 492.0)` on staff 6, which lies outside the annotated systems. Fix 1-3 behaviour, all existing thresholds, hollow/filled classification, ledger handling, the annotation file and Phase 05 were left unchanged. Slanted beam wedges were out of scope.
+- **Root cause:** no notation-text exclusion existed. Tempo digits sit inside the 4u band margin above the top staff, where the band clip makes the digit's component end at the band top; time-signature numerals are stacked, so the component under a candidate is narrow (0.83-1.5u) but 2.33-3.67u tall. Both passed the head-size shape windows. Digit glyphs and heads are too similar in isolation to separate with a global shape gate, and rejecting everything left of a staff would delete genuine measure-start notes.
+- **Fix (two local, region-based guards, both reported as `reason="numeral"`):**
+  1. `tempo_text_regions` searches only the band rows above the top staff of an upper/single staff (up to `1.0u` above the first line). Small glyphs (`0.25-2.2u` tall, `<=2.5u` wide) that are **not** supported by a staff or ledger line are grouped into horizontal rows (`>=3` glyphs, `<=1.0u` gaps). A candidate whose bbox intersects such a row is a digit or metronome glyph. Genuine high notes sit on a ledger line and are therefore never grouped.
+  2. `time_signature_regions` looks only at the first `3.0u` of each measure (after the clef for measure 1 when a clef is known). A column qualifies when **every** inter-line space has ink, adjacent columns merge across `<=0.5u` stroke gaps, the column is `3 px...2.0u` wide and its ink spans `>=3.2u` of the staff body. Inside such a column, a candidate is rejected only when its own restored component is `>=1.35u` tall and `<=1.6u` wide (stretched like stacked numerals, unlike a head). Barlines and stems are too narrow to form a column; chords, beams, rests and accidentals never ink every space at one x.
+- **Selectivity before changing behaviour:** on the sample, columns were found on staves 1, 2, 3, 4, 5 and 6 (clef columns at measure 1 and time-signature columns), and **no matched notehead fell inside any of them**. Synthetic chord fixtures (same-x third, displaced second, three-note stack) produce no column at all, so the guard cannot delete a chord. An earlier trial that required ink in only three spaces produced a false column on a genuine staff-4 chord at `x ~ 497`; that variant was discarded.
+- **Files changed:** `src/notehead_detector.py` (`tempo_text_regions`, `time_signature_regions`, `reject_numeral_candidates`, wired after `filter_candidates` and before NMS), `src/config.py` (13 new `notehead_tempo_*` / `notehead_numeral_*` fields), `tests/fixtures.py` (`draw_glyph`, `draw_time_signature`, `draw_tempo_marking`), `tests/test_notehead_detector.py` (8 new tests). The ground-truth file was not modified.
+- **Before / after (frozen 116-note annotation set, 3.5 px):** predictions `146 (139F/7H) -> 143 (136F/7H)`; detection TP/FP/FN `116/30/0 -> 116/27/0`; detection P/R/F1 `0.795/1.000/0.885 -> 0.811/1.000/0.896`; classification F1 `0.885 -> 0.896`; filled F1 `0.884 -> 0.894` (110/26/0); hollow F1 `0.923` unchanged (6/1/0); type errors `0`; mean matched distance `1.22 px` (max 2.69 px). Page-wide detections `388 -> 384` (367F/21H -> 363F/21H), and the `numeral` rejection count is exactly 4.
+- **Exact numerals removed:** `(92.0, 90.5)` tempo `7` (staff 1), `(617.0, 275.0)` time-signature `2` (staff 3), `(66.0, 492.0)` `4/4` (staff 6, outside the annotated systems), `(618.0, 338.0)` time-signature `2` (staff 4). GT[61], GT[89] and GT[90] remain matched (staff 3 hollow at `(240.5, 309.5)`, staff 4 hollow at `(240.5, 315.5)` and `(240.5, 321.5)`); filled FN stays 0, so no genuine head was lost.
+- **Remaining limitations:** 27 FP in scope (26 filled, 1 hollow at `(131.0, 316.0)`). 22 are slanted beam wedges below staff 4, 2 are the staff-1 beam stubs `(199.0, 122.0)` / `(380.0, 122.0)`, and 3 more beam/elbow fragments sit on staves 2-4. They are documented rather than force-fixed; removing them needs a beam-aware (not numeral) change. Systems 3-5 remain unannotated, page-wide hollow classification outside systems 1-2 is unvalidated, and the same-`x` `0.5u` chord-second limitation remains the single strict `xfail`.
+- **Tests:** 8 new (`tests/test_notehead_detector.py`, 89 -> 97): tempo digits rejected; time-signature numerals rejected; a genuine head after a time signature; a genuine head below a tempo marking; a ledger note under notation text; a stacked same-x chord at a measure start; a displaced chord second at a measure start; a hollow head at a measure start. Full suite: **272 collected, 271 passed, 1 xfailed**.
+- **Evidence:** `output/evaluation/score_systems_1_2_report.txt`, `score_systems_1_2_metrics.json`, `score_systems_1_2_overlay.png`, and the numeral crops `output/evaluation/fix4_dbg_tempo_raw.png`, `output/evaluation/fix4_dbg_end_system2_raw.png`.
+
+### 5.31. Phase 04 Fix 5: Beam-Bar False-Positive Reduction (2026-11-12)
+
+- **Scope:** detector-side rejection of beam-ink false positives only: the 22 slanted beam wedges below staff 4, the 3 other filled beam/elbow fragments on staves 2-4, and the same beam-ink class elsewhere on the page. Fix 1-4 behaviour, every pre-existing threshold, hollow/filled classification, the annotation file and Phase 05 were untouched. The two staff-1 beam stubs and the one hollow false positive were out of scope.
+- **Diagnosis:** stem suppression cuts a slanted beam into short bars whose window is head-sized, which is why they survived the Fix 2 gate (that gate needs `comp_width_u >= 2.0` and a window ratio of 1.5). Measured on the frozen set, all 22 wedges have a restored component 1.67-2.0u wide and 0.83-1.17u tall, while no matched head exceeded 1.50u width. The ink through each wedge's own middle rows is one continuous stroke of 1.67-2.0u, whereas every matched head measured at most 1.33u. Some bars are split by suppression into a sparse component (density 0.43) with short runs, which is why the density branch exists. The staff-2 fragment is a 0.5u-wide, 2.33u-tall column; the staff-3 false positive is a 1.33u x 0.5u flat bar.
+- **Fix (three local branches in `filter_candidates`, all component-level):**
+  1. **Beam bar** (`reason="beam_fragment"`): reject when the component is at most `1.25u` tall, at least `1.55u` wide, and either its middle-row ink run is at least `1.5u` or its component density is at most `0.6`. A genuine head keeps a head-wide, dense component even where a beam crosses its window, so sharing ink with a beam never triggers this branch.
+  2. **Flat bar** (`reason="beam_fragment"`): reject when the component is at least `1.2u` wide, at most `0.6u` tall and at least `1.8` in aspect. No notehead component is that flat.
+  3. **Narrow column** (`reason="fragment"`): reject when the component is at most `0.65u` wide and at least `1.6u` tall. Every head component measured at least `0.83u` wide.
+- **Selectivity before accepting the rule:** across the 116 matched notes the widest component was `1.50u` (a filled head and the hollow GT[61]), the longest middle-row run was `1.33u`, and no head was narrower than `0.83u`; the three branches therefore fire on zero matched heads. `_middle_run_u` reads the restored band so suppressed stems do not count, and the run is measured per pixel, so a bar extending past the candidate window is still seen in full.
+- **Files changed:** `src/notehead_detector.py` (`_middle_run_u` and the three branches in `filter_candidates`), `src/config.py` (9 new `notehead_beam_bar_*` / `notehead_flat_bar_*` / `notehead_narrow_column_*` fields), `tests/test_notehead_detector.py` (9 new tests). No fixture or evaluation code changed; the ground-truth file was not modified.
+- **Before / after (frozen 116-note annotation set, 3.5 px):** predictions `143 (136F/7H) -> 119 (112F/7H)`; detection TP/FP/FN `116/27/0 -> 116/3/0`; detection P/R/F1 `0.811/1.000/0.896 -> 0.975/1.000/0.987`; classification F1 `0.896 -> 0.987`; filled F1 `0.894 -> 0.991` (110/2/0); hollow F1 `0.923` unchanged (6/1/0); type errors `0`; mean matched distance `1.22 px` (max 2.69 px). Recall is unchanged and FN stays 0.
+- **Page-wide effect:** detections `384 -> 311` (363F/21H -> 290F/21H). Exactly 73 filled candidates were removed and none was added: staff 2: 1, staff 3: 1, staff 4: 22, staff 6: 15, staff 7: 5, staff 8: 14, staff 9: 3, staff 10: 12. Seven zoomed crops of dropped candidates on staves 6, 7, 8, 9 and 10 were inspected; every one is beam ink (slanted or flat bars), and the genuine heads beside them remain detected. The annotated systems keep all 116 notes, so the page-wide reduction is beam false positives, not lost notes; staves 5-10 remain unannotated, so this page-wide claim rests on the geometry measurement and the visual check, not on ground truth.
+- **Remaining limitations:** 3 FP in scope: the two staff-1 beam stubs `(199.0, 122.0)` / `(380.0, 122.0)` and the hollow `(131.0, 316.0)`. The stubs are exactly head-sized (`1.17u x 0.83u`, density 0.83) and carry the same stem-mask evidence as a genuine head, so no conservative local test separates them at `u = 6`; the hollow case is the documented false hollow from Fix 3. Systems 3-5 are still unannotated and the same-`x` `0.5u` chord-second case remains the single strict `xfail`.
+- **Tests:** 9 new (`tests/test_notehead_detector.py`, 97 -> 106): slanted beam bar rejected; sparse bar split by suppression rejected; heads at four positions along one beam kept; hollow head under a beam kept; chord on one beam kept; bar on a ledger line rejected; a wide head merged with beam ink kept; a wide shallow bar rejected while a head survives; a narrow stem column rejected. The Fix 1-4 regressions, the numeral tests and the strict `xfail` are unchanged. Full suite: **281 collected, 280 passed, 1 xfailed**.
+- **Evidence:** `output/evaluation/score_systems_1_2_report.txt`, `score_systems_1_2_metrics.json`, `score_systems_1_2_overlay.png`, and the visual checks `output/evaluation/fix5_drop_st6_209_515.png`, `fix5_drop_st7_352_595.png`, `fix5_drop_st9_zoom.png`, `fix5_drop_st10.png`.
 
 ---
 
@@ -960,7 +991,7 @@ No other numeric constants are shared across modules.
 
 Preprocessing (`test_notehead_preprocessor.py`, 26 tests): band extent/offset/clipping, copy-only guarantees, line and ledger masks, stem and slanted-beam masks, combined suppression, row-limited restoration, debug image files, invalid input and shape mismatches. Fix 1 adds five dense-row regressions: a filled head on a staff line keeps its off-line ink, beamed heads in a high-coverage row survive, a hollow ring crossed by a line keeps its arcs **and** its hole, plain staff rows are still cleared, and the synthetic fixture's lines are still removed while its binary stays byte-identical.
 
-Detection (`test_notehead_detector.py`, 89 tests): template loading, each of the three channels, fusion and evidence omission, filled/line/space/ledger/stem/beam/hollow/whole-note fixtures, chord thirds and separated seconds, anisotropic NMS duplicates, association band/lattice gates, near-tie ownership, end-to-end detection at `u = 6/12/16/24`, multi-system, rests/dots/text/clefs/stem-only/beam-only negatives, binary immutability, JSON, tables, detailed/clean drawing and the seven debug PNGs. Seven audit regressions were added previously: padded ring fill, template-margin classification, stem-fragment rejection, containment duplicate suppression, clean-view style, staff/system selection, and clean-set file names. Step 5 adds 23 items; Fix 2 adds nine beam/head tests; Fix 3 adds eleven hole-channel tests covering no line, ledger crossing, staff-line crossing, interrupted holes, attached stems, hollow chords, filled-gap and extra-line negatives, split-hole merging, the narrow-loop fill-cap guard, and the real-image GT[61]/GT[89]/GT[90] regression.
+Detection (`test_notehead_detector.py`, 106 tests): template loading, each of the three channels, fusion and evidence omission, filled/line/space/ledger/stem/beam/hollow/whole-note fixtures, chord thirds and separated seconds, anisotropic NMS duplicates, association band/lattice gates, near-tie ownership, end-to-end detection at `u = 6/12/16/24`, multi-system, rests/dots/text/clefs/stem-only/beam-only negatives, binary immutability, JSON, tables, detailed/clean drawing and the seven debug PNGs. Seven audit regressions were added previously: padded ring fill, template-margin classification, stem-fragment rejection, containment duplicate suppression, clean-view style, staff/system selection, and clean-set file names. Step 5 adds 23 items; Fix 2 adds nine beam/head tests; Fix 3 adds eleven hole-channel tests covering no line, ledger crossing, staff-line crossing, interrupted holes, attached stems, hollow chords, filled-gap and extra-line negatives, split-hole merging, the narrow-loop fill-cap guard, and the real-image GT[61]/GT[89]/GT[90] regression. Fix 4 adds eight numeral/text tests (tempo digits, stacked time-signature numerals, genuine heads and a ledger note near both, stacked and displaced chords at a measure start, and a hollow head at a measure start). Fix 5 adds nine beam-bar tests (slanted and sparse bars, heads along a beam, a hollow head under a beam, a chord on a beam, a bar on a ledger line, a head merged with beam ink, and a narrow stem column).
 
 Evaluation (`test_notehead_evaluation.py`, 37 tests): exact, within-tolerance, outside-tolerance and inclusive-boundary matches; configurable tolerance; duplicate predictions; multiple possible matches; one-to-one reuse; deterministic equal-distance ties; different staff IDs; filled/hollow mismatch; per-type metrics; empty GT/predictions; zero-denominator metrics; input-contract validation including the public `Notehead`; JSON round-trip and readiness; malformed schemas, out-of-scope notes, duplicate locations, one staff in two systems and image-bound violations. All fixtures are independent of the detector.
 
@@ -982,20 +1013,20 @@ Or activate the venv first, then use `python -m pytest`.
 Verified on 2026-11-12:
 
 ```
-collected 264 items
+collected 281 items
 
-263 passed, 1 xfailed
+280 passed, 1 xfailed
 ```
 
 The single `xfail(strict=True)` is the known limitation where two same-`x` heads `0.5u` apart overlap into one component with no projection valley; it is reported as expected, not as a pass. Engraved chord seconds (horizontally displaced) are detected as two heads.
 
-**Controlled Phase 04 evaluation (not part of pytest):** 14 notes across 2 synthetic systems and both staves (filled, hollow, stemmed, beamed, ledger) → TP=14, FP=0, FN=0, precision=1.000, recall=1.000, F1=1.000. This is synthetic fixture validation, not real-sample accuracy. Real-sample detection counts are 388 heads (367 filled, 21 hollow); real precision/recall/F1 is measured only for the two annotated systems (116 notes) and is reported in §5.29.
+**Controlled Phase 04 evaluation (not part of pytest):** 14 notes across 2 synthetic systems and both staves (filled, hollow, stemmed, beamed, ledger) → TP=14, FP=0, FN=0, precision=1.000, recall=1.000, F1=1.000. This is synthetic fixture validation, not real-sample accuracy. Real-sample detection counts are 311 heads (290 filled, 21 hollow); real precision/recall/F1 is measured only for the two annotated systems (116 notes) and is reported in §5.31.
 
 **Real-image evaluation workflow:** `tools/annotate_noteheads.py preview` writes reference images under `output/annotation/`; `tools/evaluate_noteheads.py` prints an explicit PENDING report (exit code 2) for an empty/draft file. `tests/ground_truth/score_systems_1_2.json` is a human-completed set (116 notes, staff IDs 1–4), so the evaluator wrote `score_systems_1_2_metrics.json`, `score_systems_1_2_report.txt` and `score_systems_1_2_overlay.png` under `output/evaluation/`. Metric values are in §5.27–§5.29.
 
 **Complete-file CLI smoke test (synthetic, not real accuracy):** a temporary independent fixture with four notes produced TP=4, FP=0, FN=0, P/R/F1=1.000 and wrote JSON, text and overlay outputs successfully. This proves the reporting path only.
 
-**Phase 05 pitch mapping (not accuracy):** `main.py` mapped all 388 detected heads: 161 on treble-clef staves and 227 on bass-clef staves; 135 were flagged ambiguous and 137 required ledger lines; octaves spanned 1–6 with mean confidence 0.599. These are deterministic geometry outputs from the existing detections, not a pitch-accuracy measurement. No manual pitch ground truth exists.
+**Phase 05 pitch mapping (not accuracy):** the pitch mapper produced 311 pitches from the 311 detected heads: 150 on treble-clef staves and 161 on bass-clef staves; 96 were flagged ambiguous and 94 required ledger lines; octaves spanned 2–6 with mean confidence 0.615. These are deterministic geometry outputs from the existing detections, not a pitch-accuracy measurement. No manual pitch ground truth exists.
 
 ### 7.5. Important Untested Cases
 
@@ -1012,7 +1043,7 @@ The single `xfail(strict=True)` is the known limitation where two same-`x` heads
 - Key signatures (not modeled; a busy key signature adjacent to the clef is untested).
 - Hollow detection at `u = 6` now has the systems 1–2 ledger-chord regression, but page-wide hollow classification outside those systems has no human annotation; resolutions above `u = 24` are untested.
 - Real two-system notehead ground truth exists only for the two annotated systems (staff IDs 1–4). Hollow detection is now 6/6 on that set, but page-wide hollow classification outside it is unvalidated (See §5.29).
-- Real-image pitch accuracy: Phase 05 was checked only against exact synthetic geometry. No human-verified `(notehead, pitch)` ground truth exists, and the 388 sample pitches are not an accuracy claim.
+- Real-image pitch accuracy: Phase 05 was checked only against exact synthetic geometry. No human-verified `(notehead, pitch)` ground truth exists, and the 311 sample pitches are not an accuracy claim.
 - Accidental and key-signature effects on pitch (Phase 06); a written `#`/`b`/`♮` is not applied, and the sample's sparse accidentals are not interpreted.
 - Mid-system clef changes, non-treble/bass clefs (alto, tenor, percussion) and scores where `detect_clefs` returns `None`; pitch mapping rejects those rather than guessing.
 - Pitch mapping inherits Phase 04 detection errors: a false-positive head still receives a geometric pitch, and a missed head has no pitch.
@@ -1039,7 +1070,7 @@ These were confirmed from the files or from live execution.
 - Clef NCC scores on the real sample are low in absolute terms (bass 0.265–0.317, treble 0.396–0.416) because the templates come from a different font than the printed score. Classification relies on the ≈0.12–0.33 class margin.
 - `clef_min_score = 0.25` sits only 0.015 below the lowest real bass score (staff 10, 0.265); the value is provisional.
 - Clef identification only inspects the staff start. A clef change mid-system would be ignored.
-- Notehead rejection of clef glyphs depends on Phase 03 having labelled the staves. Running `detect_noteheads` directly on a page without `detect_clefs` leaves bass-clef-region false positives on the sample (416 detections versus 388 in the production order); `main.py` always runs Phase 03 first. This dependency is covered by a test.
+- Notehead rejection of clef glyphs depends on Phase 03 having labelled the staves. Running `detect_noteheads` directly on a page without `detect_clefs` leaves bass-clef-region false positives on the sample (340 detections versus 311 in the production order); `main.py` always runs Phase 03 first. This dependency is covered by a test.
 - Key signatures are not detected, so a dense key signature near the clef is not explicitly excluded from the search region (the ≤ `4u` start limit is the only guard).
 - Ledger detection returns 119 segments on the sample; it is heuristic and unvalidated.
 - `main.py` has hard-coded paths, no CLI arguments, and blocks on `plt.show()`.
@@ -1058,7 +1089,7 @@ These were confirmed from the files or from live execution.
 - There is no explicit in-band mask for system numbers, tempo text or the brace; exclusion relies on band cropping and shape filters.
 - Phase 05 pitch mapping is implemented but has no real-image pitch ground truth. It assigns a pitch to every Phase 04 detection, including documented false positives, so pitch counts inherit detection errors.
 - Pitch mapping is strict about clefs: `staff.clef=None` or an unsupported clef raises unless an explicit `clef=` is supplied. It never assumes upper=treble/lower=bass. This is safer but means a page with unresolved clefs cannot be pitched automatically.
-- At `u = 6 px`, a 1 px centre error is 0.33 diatonic step. The 0.30-step ambiguity threshold therefore flags 135 of 388 sample pitches. Flagged notes still receive their nearest pitch; the flag is a review signal, not a silence.
+- At `u = 6 px`, a 1 px centre error is 0.33 diatonic step. The 0.30-step ambiguity threshold therefore flags 96 of 311 sample pitches. Flagged notes still receive their nearest pitch; the flag is a review signal, not a silence.
 - Ledger support is derived from the uniform half-space lattice and the `staff_space` estimate; the `StaffGeometry.ledger_lines` list is not consulted, so a missing/extra detected ledger segment does not change the pitch.
 - Accidental symbols and key signatures are not applied yet (Phase 06), so the `pitch` string is always a natural letter plus octave (for example `C4`, not `C#4`).
 
@@ -1140,7 +1171,7 @@ Key signatures, time signatures (not interpreted), chords as harmonic units, rhy
 
 ### 10.1. Next Incomplete Phase
 
-**Phase 06 — Accidental Detection and Measure Scope** is the next incomplete phase. Phase 05 pitch identification is implemented and tested (264 collected: 263 passed, 1 xfailed known limitation). Real-image notehead accuracy is measured on systems 1–2 (see 5.27–5.29); real-image pitch accuracy remains unmeasured; see `to-do.md` §04.8–§04.12 and §05.5. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
+**Phase 06 — Accidental Detection and Measure Scope** is the next incomplete phase. Phase 05 pitch identification is implemented and tested (281 collected: 280 passed, 1 xfailed known limitation). Real-image notehead accuracy is measured on systems 1–2 (see 5.27–5.29); real-image pitch accuracy remains unmeasured; see `to-do.md` §04.8–§04.12 and §05.5. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
 
 ### 10.2. Objective
 
@@ -1202,7 +1233,7 @@ Official approach: **Hybrid Detection** — three complementary channels, fused 
 - Filled/hollow fusion can double-count one head across channels; evidence separation plus anisotropic NMS must prevent that.
 - Acceptance requires ≥ 95% recall on synthetic fixtures **and** zero stems/beams/rests/dots/clefs/text reported as noteheads. Synthetic recall is verified at 14/14; rests/dots negatives are verified; clef/text remain heuristic.
 
-**Phase 04 is implemented, audited and tested, with an independent manual-annotation/evaluation workflow.** Real two-system notehead ground truth exists (116 notes, systems 1–2) and the latest evaluation after Fix 3 reports detection P 0.795 / R 1.000 / F1 0.885 with zero type errors; systems 3–5 remain unannotated. Same-`x` touching chord seconds, residual beam false positives and a small number of hollow false positives remain open; they are documented in 5.23–5.29 and section 8. **Phase 05 is now implemented (see 5.26); Phase 06 has not started.**
+**Phase 04 is implemented, audited and tested, with an independent manual-annotation/evaluation workflow.** Real two-system notehead ground truth exists (116 notes, systems 1–2) and the latest evaluation after Fix 5 reports detection P 0.975 / R 1.000 / F1 0.987 with zero type errors; systems 3–5 remain unannotated. Same-`x` touching chord seconds, residual beam false positives and a small number of hollow false positives remain open; they are documented in 5.23–5.31 and section 8. **Phase 05 is now implemented (see 5.26); Phase 06 has not started.**
 
 ---
 
@@ -1256,13 +1287,13 @@ Staff 1 (system 1, upper)
   confidence: 0.412
 ...
 Clefs: 5 treble, 5 bass, 0 prior, 0 unresolved, 0 conflicts
-Noteheads: 388 (367 filled, 21 hollow)
-  sources: component=1, contour=2, fused=312, template=73
-  rejected: beam=16, beam_fragment=33, duplicate=68, fill=52, fragment=18, ink=2, orientation=11
-Pitches: 388 (135 ambiguous, 137 ledger-line notes)
-  clefs: bass=227, treble=161
-  letters: A=41, B=14, C=85, D=60, E=80, F=32, G=76
-  octaves: 1..6, mean confidence 0.599
+Noteheads: 311 (290 filled, 21 hollow)
+  sources: contour=2, fused=289, template=20
+  rejected: beam=16, beam_fragment=163, duplicate=31, fill=29, fragment=21, ink=2, numeral=4, orientation=11
+Pitches: 311 (96 ambiguous, 94 ledger-line notes)
+  clefs: bass=161, treble=150
+  letters: A=36, B=11, C=77, D=48, E=50, F=18, G=71
+  octaves: 2..6, mean confidence 0.615
 Staff overlay: output\debug\staff_geometry.png
 Clef overlay: output\debug\clefs.png
 Notehead debug images: 7 written
@@ -1331,7 +1362,7 @@ Writes `src/templates/clef_treble.png` and `clef_bass.png`. Not needed at runtim
 .venv\Scripts\python.exe -m pytest -v
 ```
 
-Verified result: 264 collected, 263 passed, 1 xfailed (no failures, skips or errors). The `xfail` is the strict same-`x` `0.5u` chord-second limitation.
+Verified result: 281 collected, 280 passed, 1 xfailed (no failures, skips or errors). The `xfail` is the strict same-`x` `0.5u` chord-second limitation.
 
 ### 11.9. Create and Inspect the Annotation Reference
 
@@ -1351,7 +1382,7 @@ Verified result: 264 collected, 263 passed, 1 xfailed (no failures, skips or err
 
 The annotator needs a desktop GUI backend and displays the original image with Phase 02 staff/system overlays. Left click adds a centre; `f`/`h` choose filled/hollow; `s` saves a draft; `c` marks the file complete only when every scoped staff has at least one note. The evaluator prints an explicit PENDING report and exits with code 2 while the file is not complete; it does not run detection or invent metrics in that case.
 
-Currently verified: `tests/ground_truth/score_systems_1_2.json` holds a human-completed 116-note set (110 filled, 6 hollow, staff IDs 1–4), so the evaluator ran the pipeline and wrote `output/evaluation/score_systems_1_2_metrics.json`, `_report.txt` and `_overlay.png`. The latest report is 146 predictions in scope (of 388 page-wide), detection/classification TP/FP/FN **116/30/0**, P **0.795**, R **1.000**, F1 **0.885**; filled 110/29/0 (F1 0.884); hollow 6/1/0 (F1 0.923); type errors **0**; mean matched distance **1.22 px** (max 2.69 px). These values are real-image measurements for systems 1–2 only.
+Currently verified: `tests/ground_truth/score_systems_1_2.json` holds a human-completed 116-note set (110 filled, 6 hollow, staff IDs 1–4), so the evaluator ran the pipeline and wrote `output/evaluation/score_systems_1_2_metrics.json`, `_report.txt` and `_overlay.png`. The latest report is 119 predictions in scope (of 311 page-wide), detection/classification TP/FP/FN **116/3/0**, P **0.975**, R **1.000**, F1 **0.987**; filled 110/2/0 (F1 0.991); hollow 6/1/0 (F1 0.923); type errors **0**; mean matched distance **1.22 px** (max 2.69 px). These values are real-image measurements for systems 1–2 only.
 
 ---
 
@@ -1385,16 +1416,16 @@ Additional reminders:
 **Verified against the live project:**
 
 - All source files and their contents (Sections 3, 5, 6), including `src/clef_detector.py`, `tools/generate_clef_templates.py` and the shipped templates.
-- `pytest` collection and result: **264 collected, 263 passed, 1 xfailed** (after the Fix 1–3 regressions).
+- `pytest` collection and result: **281 collected, 280 passed, 1 xfailed** (after the Fix 1–5 regressions).
 - Python and dependency versions.
 - Sample and output image dimensions.
 - Absence of `README.md` and `tests/conftest.py`; `.gitignore` and Git metadata are present. The working tree is dirty with the uncommitted Fix 1–3 and documentation changes.
-- Live `main.py` run on `samples/score.png` (headless): 5 systems, 10 staves, 50 lines, 5 treble + 5 bass clefs, 388 noteheads (367 filled, 21 hollow), 388 mapped pitches (161 treble / 227 bass, 135 ambiguous, 137 ledger-line), all debug/clean PNGs written.
+- Live `main.py` run on `samples/score.png` (headless): 5 systems, 10 staves, 50 lines, 5 treble + 5 bass clefs, 311 noteheads (290 filled, 21 hollow), 311 mapped pitches (150 treble / 161 bass, 96 ambiguous, 94 ledger-line), all debug/clean PNGs written.
 - `tools/annotate_noteheads.py preview` generated `output/annotation/annotation_reference.png`, `annotation_system_01.png`, `annotation_system_02.png` and `README.txt` from Phase 02 geometry.
-- `tools/evaluate_noteheads.py` evaluated the completed 116-note file and wrote `score_systems_1_2_metrics.json`, `score_systems_1_2_report.txt` and `score_systems_1_2_overlay.png`: detection P 0.795 / R 1.000 / F1 0.885, filled F1 0.884, hollow F1 0.923, 0 type errors.
+- `tools/evaluate_noteheads.py` evaluated the completed 116-note file and wrote `score_systems_1_2_metrics.json`, `score_systems_1_2_report.txt` and `score_systems_1_2_overlay.png`: detection P 0.975 / R 1.000 / F1 0.987, filled F1 0.991, hollow F1 0.923, 0 type errors.
 - The PENDING branch and the complete-file CLI path were exercised by tests and a temporary independent synthetic fixture (4 notes, TP=4/FP=0/FN=0); the latter is not real-image accuracy.
 - The annotation document loader was exercised by 37 evaluator tests, including malformed schemas and status readiness.
-- The current no-clefts control (`detect_noteheads` without `detect_clefs`) yields 416 page-wide detections versus 388 in the production order; the difference is the bass-clef-region false positives documented in §8.1.
+- The current no-clefts control (`detect_noteheads` without `detect_clefs`) yields 340 page-wide detections versus 311 in the production order; the difference is the bass-clef-region false positives documented in §8.1.
 - Sample geometry: 5 systems, 10 staves, 50 lines, `u` = 6, measures `[3, 6, 5, 5, 5]`.
 - Sample clefs: 10/10 assigned by template matching (`clef_source="template"`, no conflicts); confidence 0.265–0.416.
 - That `DetectionConfig.threshold` and `use_otsu` are not read anywhere.
@@ -1406,7 +1437,7 @@ Additional reminders:
 - Whether `main.py` renders correctly on every machine (it requires a GUI backend; not executed during documentation because it blocks on `plt.show()`).
 - The complete printed content of the score: the title, tempo marking, system numbers, time signature and the confirmed sharp are visible, but the full accidental inventory was not enumerated.
 - Real-image notehead precision/recall/F1 outside systems 1–2: only staff IDs 1–4 are human-annotated, so metrics for the other three systems cannot be verified.
-- Real-image pitch accuracy: no human-verified notehead/pitch pairs exist; the 388 sample pitches are deterministic geometry output, not accuracy.
+- Real-image pitch accuracy: no human-verified notehead/pitch pairs exist; the 311 sample pitches are deterministic geometry output, not accuracy.
 - Accidental/key-signature pitch adjustment (Phase 06 does not exist yet).
 - Whether the interactive annotation GUI behaves correctly on a desktop backend; only headless event/save smoke tests were run.
 - Accuracy of ledger-line detection (no ground truth).

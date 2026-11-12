@@ -26,7 +26,7 @@ import numpy as np
 
 try:  # package import (tests, pipeline)
     from .config import DEFAULT_CONFIG, DetectionConfig
-    from .models import Notehead, PageGeometry, StaffGeometry
+    from .models import Measure, Notehead, PageGeometry, StaffGeometry
     from .notehead_preprocessor import (
         StaffBand,
         horizontal_run_lengths,
@@ -35,7 +35,7 @@ try:  # package import (tests, pipeline)
     )
 except ImportError:  # pragma: no cover - direct script use
     from config import DEFAULT_CONFIG, DetectionConfig  # type: ignore
-    from models import Notehead, PageGeometry, StaffGeometry  # type: ignore
+    from models import Measure, Notehead, PageGeometry, StaffGeometry  # type: ignore
     from notehead_preprocessor import (  # type: ignore
         StaffBand,
         horizontal_run_lengths,
@@ -1332,6 +1332,33 @@ def _component_shape(
     return int(width), int(height), int(area)
 
 
+def _middle_run_u(
+    band: StaffBand,
+    bbox: tuple[int, int, int, int],
+    staff_space: float,
+) -> float:
+    """Longest horizontal ink run through the candidate's middle rows, in ``u``.
+
+    Measured on the restored band so a stem cut away by suppression does not
+    count. A notehead keeps a head-wide run (at most 1.33u on the sample) even
+    when a beam shares its window, while a beam bar is one continuous stroke
+    wider than a head.
+    """
+    if staff_space <= 0:
+        return 0.0
+    clipped = _clip_bbox(bbox, band.restored.shape, band.origin)
+    if clipped is None:
+        return 0.0
+    left, top, right, bottom = clipped
+    runs = horizontal_run_lengths(band.restored)
+    height = bottom - top + 1
+    inset = max(0, height // 4)
+    lo, hi = top + inset, bottom - inset
+    if hi < lo:
+        return 0.0
+    return float(runs[lo:hi + 1, left:right + 1].max()) / staff_space
+
+
 def _local_orientation(
     band: StaffBand,
     bbox: tuple[int, int, int, int],
@@ -1411,12 +1438,13 @@ def filter_candidates(
         cache_key = id(band)
         if cache_key not in component_cache:
             component_cache[cache_key] = _band_components(band)
-        comp_w, comp_h, _comp_area = _component_shape(
+        comp_w, comp_h, comp_area = _component_shape(
             band, candidate.bbox, component_cache[cache_key]
         )
         comp_width_u = comp_w / staff_space if staff_space else 0.0
         comp_height_u = comp_h / staff_space if staff_space else 0.0
         comp_aspect = comp_w / comp_h if comp_h else 0.0
+        comp_density = comp_area / float(comp_w * comp_h) if comp_w and comp_h else 0.0
         ink_u2 = fill * (width * height) / (staff_space * staff_space)
 
         candidate.diagnostics["fill_ratio"] = fill
@@ -1510,6 +1538,41 @@ def filter_candidates(
             and comp_aspect >= config.notehead_beam_fragment_min_aspect
         ):
             rejected.append(_reject(candidate, "beam_fragment"))
+            continue
+
+        # A beam bar is a short component wider than any head whose own middle
+        # rows are either one continuous stroke or a sparse bar broken by stem
+        # suppression. A genuine head keeps a dense, head-wide component even
+        # when a beam crosses its window, so sharing ink with a beam never
+        # triggers this gate.
+        if (
+            comp_height_u <= config.notehead_beam_bar_max_height_u
+            and comp_width_u >= config.notehead_beam_bar_min_width_u
+            and (
+                _middle_run_u(band, candidate.bbox, staff_space)
+                >= config.notehead_beam_bar_min_run_u
+                or comp_density <= config.notehead_beam_bar_max_density
+            )
+        ):
+            rejected.append(_reject(candidate, "beam_fragment"))
+            continue
+
+        # A horizontal beam bar: shorter than a head is tall. No notehead
+        # component is that flat, so this cannot remove a head.
+        if (
+            comp_width_u >= config.notehead_flat_bar_min_width_u
+            and comp_height_u <= config.notehead_flat_bar_max_height_u
+            and comp_aspect >= config.notehead_flat_bar_min_aspect
+        ):
+            rejected.append(_reject(candidate, "beam_fragment"))
+            continue
+
+        # A narrow vertical column is a stem or beam elbow, never a head.
+        if (
+            comp_width_u <= config.notehead_narrow_column_max_width_u
+            and comp_height_u >= config.notehead_narrow_column_min_height_u
+        ):
+            rejected.append(_reject(candidate, "fragment"))
             continue
 
         if candidate.kind == "filled":
@@ -1807,6 +1870,319 @@ def _clef_mask(
         working[:, :limit] = 0
 
 
+# ---------------------------------------------------------------------------
+# Numeral / notation-text guard (Fix 4)
+# ---------------------------------------------------------------------------
+
+def _line_spans(
+    staff: StaffGeometry, band: StaffBand
+) -> list[tuple[float, int, int]]:
+    """Return ``(y, x0, x1)`` in band coordinates for staff and ledger lines."""
+    ox = band.origin[0]
+    width = band.band.shape[1]
+    spans: list[tuple[float, int, int]] = [
+        (float(y), 0, width - 1) for y in staff.line_y
+    ]
+    for line in staff.ledger_lines:
+        spans.append(
+            (float(line.y), int(line.x_start) - ox, int(line.x_end) - ox)
+        )
+    return spans
+
+
+def _glyph_groups(
+    glyphs: list[tuple[int, int, int, int]], gap_px: float
+) -> list[dict]:
+    """Group small glyphs into horizontal text rows."""
+    groups: list[dict] = []
+    for x, y, w, h in sorted(glyphs):
+        placed = False
+        for group in groups:
+            gx0, gy0, gx1, gy1 = group["bbox"]
+            group_height = gy1 - gy0 + 1
+            overlap = min(gy1, y + h - 1) - max(gy0, y) + 1
+            if overlap < 0.5 * min(h, group_height):
+                continue
+            if x - (gx1 + 1) > gap_px:
+                continue
+            group["bbox"] = (
+                gx0,
+                min(gy0, y),
+                x + w - 1,
+                max(gy1, y + h - 1),
+            )
+            group["count"] += 1
+            placed = True
+            break
+        if not placed:
+            groups.append({"bbox": (x, y, x + w - 1, y + h - 1), "count": 1})
+    return groups
+
+
+def tempo_text_regions(
+    staff: StaffGeometry,
+    band: StaffBand,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> list[tuple[int, int, int, int]]:
+    """Return page-space boxes of tempo/notation text above a system's top staff.
+
+    Only the upper (or single) staff of a system is searched: the region above
+    a lower staff belongs to the neighbouring staff, not to notation text.
+
+    A glyph is text evidence when it is small **and** is not supported by a
+    staff or ledger line. Genuine notes that high above the staff sit on a
+    ledger line, so they are never grouped into a text row.
+    """
+    if staff.position not in ("upper", "single"):
+        return []
+    if len(staff.line_y) < 2:
+        return []
+    u = float(staff.staff_space)
+    if u <= 0:
+        return []
+
+    lines = sorted(float(v) for v in staff.line_y)
+    ox, oy = band.origin
+    band_height = band.band.shape[0]
+    bottom = int(round(lines[0] - config.notehead_tempo_zone_gap_u * u)) - oy
+    if bottom < 3:
+        return []
+    zone = band.band[: min(bottom, band_height), :]
+    if zone.size == 0:
+        return []
+
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        zone, connectivity=8
+    )
+    spans = _line_spans(staff, band)
+    min_width = max(1, int(round(0.15 * u)))
+    glyphs: list[tuple[int, int, int, int]] = []
+    for index in range(1, count):
+        x, y, w, h, _area = stats[index]
+        if h < config.notehead_tempo_glyph_min_height_u * u:
+            continue
+        if h > config.notehead_tempo_glyph_max_height_u * u:
+            continue
+        if w < min_width or w > config.notehead_tempo_glyph_max_width_u * u:
+            continue
+        top = oy + int(y)
+        bottom_row = top + int(h) - 1
+        supported = False
+        for line_y, span_left, span_right in spans:
+            if not (top - 1 <= line_y <= bottom_row + 1):
+                continue
+            if int(x) + int(w) - 1 < span_left - 1 or int(x) > span_right + 1:
+                continue
+            supported = True
+            break
+        if supported:
+            continue
+        glyphs.append((int(x), int(y), int(w), int(h)))
+
+    regions: list[tuple[int, int, int, int]] = []
+    groups = _glyph_groups(glyphs, config.notehead_tempo_row_gap_u * u)
+    for group in groups:
+        if group["count"] < config.notehead_tempo_row_min_glyphs:
+            continue
+        x0, y0, x1, y1 = group["bbox"]
+        regions.append((x0 + ox, y0 + oy, x1 + ox, y1 + oy))
+    return regions
+
+
+def _measure_start_x(
+    staff: StaffGeometry, measure: Measure, config: DetectionConfig
+) -> float:
+    """Music start of a measure, i.e. after the clef for the first measure."""
+    start = float(measure.x_start)
+    if measure.index == 1 and staff.clef is not None:
+        start = max(
+            start,
+            float(staff.left) + config.clef_search_width_u * float(staff.staff_space),
+        )
+    return start
+
+
+def _space_row_bands(
+    line_y: list[float], origin_y: int
+) -> list[tuple[int, int]]:
+    """Return inclusive band row ranges strictly between consecutive lines.
+
+    A printed staff line is two to three rows thick and is drawn around
+    ``floor(y)``, so the three rows closest to each line are excluded. That
+    keeps every space clear of line ink without needing the suppression mask
+    (which also covers beams).
+    """
+    bands: list[tuple[int, int]] = []
+    for upper, lower in zip(line_y, line_y[1:]):
+        bands.append((int(upper) + 2 - origin_y, int(lower) - 2 - origin_y))
+    return bands
+
+
+def time_signature_regions(
+    staff: StaffGeometry,
+    band: StaffBand,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> list[tuple[int, int, int, int]]:
+    """Return page-space boxes of stacked time-signature numeral columns.
+
+    A time signature is printed only at the start of a measure. Its two
+    numerals form a narrow ink column that reaches across *every* inter-line
+    space, from the top staff line to the bottom one, and spans most of the
+    staff height. A single notehead covers at most two spaces, so chords,
+    beams, rests and accidentals never qualify; stems and barlines are too
+    narrow to form a column at all. This keeps the guard local: nothing is
+    rejected merely for sitting on the left side of a staff.
+    """
+    u = float(staff.staff_space)
+    if u <= 0 or len(staff.line_y) < 2 or not staff.measures:
+        return []
+
+    lines = sorted(float(v) for v in staff.line_y)
+    ox, oy = band.origin
+    band_height, band_width = band.band.shape
+    space_bands = _space_row_bands(lines, oy)
+    if not space_bands or any(lower < upper for upper, lower in space_bands):
+        return []
+    body_top = space_bands[0][0]
+    body_bottom = space_bands[-1][1]
+
+    min_width = config.notehead_numeral_column_min_width_px
+    max_width = config.notehead_numeral_column_max_width_u * u
+    merge_gap = max(
+        config.notehead_numeral_column_min_width_px,
+        int(round(config.notehead_numeral_column_merge_gap_u * u)),
+    )
+    regions: list[tuple[int, int, int, int]] = []
+
+    for measure in staff.measures:
+        start = _measure_start_x(staff, measure, config)
+        c0 = max(0, int(round(start)) - ox)
+        c1 = min(
+            band_width - 1,
+            int(round(start + config.notehead_numeral_zone_u * u)) - ox,
+        )
+        if c1 - c0 + 1 < min_width:
+            continue
+
+        counts = np.zeros(c1 - c0 + 1, dtype=int)
+        for r0, r1 in space_bands:
+            r0 = max(0, r0)
+            r1 = min(band_height - 1, r1)
+            if r1 < r0:
+                continue
+            counts += (band.band[r0:r1 + 1, c0:c1 + 1] > 0).any(axis=0).astype(int)
+
+        # A numeral column inks every space. Merge across small stroke gaps
+        # so separately drawn digits form a single column.
+        columns = np.where(counts >= len(space_bands))[0]
+        if columns.size == 0:
+            continue
+        runs: list[tuple[int, int]] = []
+        run_start = previous = int(columns[0])
+        for value in columns[1:]:
+            value = int(value)
+            if value - previous <= merge_gap:
+                previous = value
+                continue
+            runs.append((run_start, previous))
+            run_start = previous = value
+        runs.append((run_start, previous))
+
+        for run_start, run_end in runs:
+            width = run_end - run_start + 1
+            if width < min_width or width > max_width:
+                continue
+            column = band.band[
+                body_top:body_bottom + 1, c0 + run_start:c0 + run_end + 1
+            ]
+            rows = np.where((column > 0).any(axis=1))[0]
+            if rows.size == 0:
+                continue
+            height = (rows[-1] - rows[0] + 1) / u
+            if height < config.notehead_numeral_column_min_height_u:
+                continue
+            regions.append(
+                (
+                    c0 + run_start + ox,
+                    body_top + int(rows[0]) + oy,
+                    c0 + run_end + ox,
+                    body_top + int(rows[-1]) + oy,
+                )
+            )
+    return regions
+
+
+def _bbox_intersects(
+    a: tuple[int, int, int, int], b: tuple[int, int, int, int]
+) -> bool:
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+def reject_numeral_candidates(
+    candidates: list[NoteheadCandidate],
+    bands: dict[int, StaffBand],
+    page: PageGeometry,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> tuple[list[NoteheadCandidate], list[RejectedCandidate]]:
+    """Drop tempo digits and time-signature numerals from the candidate set.
+
+    Both tests are local and evidence-based:
+
+    * **Tempo text**: a candidate inside a notation-text row above the top
+      staff is a digit or a metronome glyph, not a head.
+    * **Time signature**: inside a detected numeral column at the start of a
+      measure, the candidate must also be a narrow, vertically stretched
+      component (at most 1.6u wide, at least 1.35u tall). A notehead's
+      component is shorter; a merged chord head is wider.
+
+    Genuine heads near either region, ledger notes and chords are untouched.
+    """
+    staves = {staff.staff_id: staff for staff in page.iter_staves()}
+    cache: dict[int, tuple[list, list]] = {}
+    accepted: list[NoteheadCandidate] = []
+    rejected: list[RejectedCandidate] = []
+
+    for candidate in candidates:
+        staff_id = int(candidate.staff_id) if candidate.staff_id is not None else -1
+        staff = staves.get(staff_id)
+        band = bands.get(staff_id)
+        if staff is None or band is None:
+            accepted.append(candidate)
+            continue
+
+        if staff_id not in cache:
+            cache[staff_id] = (
+                tempo_text_regions(staff, band, config),
+                time_signature_regions(staff, band, config),
+            )
+        text_regions, numeral_regions = cache[staff_id]
+
+        if any(
+            _bbox_intersects(candidate.bbox, region) for region in text_regions
+        ):
+            rejected.append(_reject(candidate, "numeral"))
+            continue
+
+        height_u = float(candidate.diagnostics.get("component_height_u", 0.0))
+        width_u = float(
+            candidate.diagnostics.get("component_width_u", float("inf"))
+        )
+        if (
+            height_u >= config.notehead_numeral_min_component_height_u
+            and width_u <= config.notehead_numeral_max_component_width_u
+            and any(
+                x0 <= candidate.center_x <= x1 and y0 <= candidate.center_y <= y1
+                for x0, y0, x1, y1 in numeral_regions
+            )
+        ):
+            rejected.append(_reject(candidate, "numeral"))
+            continue
+
+        accepted.append(candidate)
+
+    return accepted, rejected
+
+
 def _band_proposals(
     staff: StaffGeometry,
     band: StaffBand,
@@ -1904,6 +2280,10 @@ def _run_detection(
         band_map,
         config=config,
     )
+    legal, rejected_numeral = reject_numeral_candidates(
+        legal, band_map, page, config=config
+    )
+    rejected.extend(rejected_numeral)
     legal, rejected_nms = suppress_duplicates(legal, page.staff_space, config)
     rejected.extend(rejected_nms)
     legal, rejected_assoc = associate_candidates(legal, page, config)
