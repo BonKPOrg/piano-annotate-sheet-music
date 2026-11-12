@@ -137,6 +137,41 @@ class DetectionConfig:
     # from a filled head or beam loop (>0.56).
     notehead_hollow_ring_max_fill: float = 0.55
     notehead_hollow_ring_pad_px: int = 1
+    # A hollow head is the only head with an enclosed background hole, so the
+    # hole itself is the evidence (a filled head has none). The hole can be
+    # split by a staff/ledger line, so the pieces are read from the original
+    # band and are never required to close after suppression.
+    notehead_hollow_max_hole_u2: float = 0.60
+    notehead_hollow_hole_margin_u: float = 0.75
+    notehead_hollow_min_interior_gap: float = 0.12
+    # A ring is walled by short strokes in every direction. Ink that is still
+    # inked `max_wall_run` pixels away from the hole, inside the same row, is
+    # a longer stroke crossing the hole level (a beam or a staff line), not a
+    # ring wall, so the hole is not a hollow head. Measured on the sample: real
+    # rings never exceed 1.0u, beam wedges reach 2.8u-3.0u.
+    notehead_hollow_max_wall_run_u: float = 1.5
+    # Ring evidence must appear on at least `min_ring_sides` ascending/descending
+    # walls, each at least `min_ring_side_fill` inked on rows that are not
+    # staff/ledger lines. A clef loop or an open gap has walls on fewer sides.
+    notehead_hollow_min_ring_side_fill: float = 0.33
+    notehead_hollow_min_ring_sides: int = 3
+    # A staff or ledger line cuts a hollow head's hole in two. The two pieces
+    # are one hole: they are merged when only line rows separate them and their
+    # union is no wider than a head. Merging recovers the hole's true centre
+    # and stops the lower piece seeding a second, spurious head.
+    notehead_hollow_split_max_gap_px: int = 3
+    notehead_hollow_split_max_width_u: float = 1.8
+    # Inside a stacked chord the box around a split hole necessarily contains
+    # the neighbouring rings, so the isolated-head fill cap cannot apply once
+    # the merged hole is head-interior wide (a clef or numeral loop is only
+    # ~0.5u wide and keeps the isolated cap).
+    notehead_hollow_split_min_interior_width_u: float = 0.60
+    notehead_hollow_ring_max_fill_split: float = 0.85
+    # Wall search may use the ring stroke even when it sits next to a line, but
+    # a staff/ledger row itself must not become the wall: the gap between two
+    # adjacent heads is bounded by the lines above and below it. Only rows this
+    # close to a measured line are treated as the line stroke itself.
+    notehead_hollow_wall_line_tolerance_px: float = 1.0
     notehead_line_aware_band_u: float = 0.22
 
     # Multi-scale NCC templates. Scores are provisional and were
@@ -161,6 +196,10 @@ class DetectionConfig:
     # staff_id).
     notehead_lattice_tolerance_u: float = 0.30
     notehead_max_band_distance_u: float = 4.0
+    # Between two staves, a box-centre distance difference smaller than this is
+    # within pixel quantisation, not evidence of ownership. Both candidates are
+    # kept and resolved by lattice alignment, then by staff id.
+    notehead_owner_tie_u: float = 0.20
     notehead_clef_zone_u: float = 5.0
 
     # --- Pitch identification (Phase 05) ------------------------------
@@ -192,6 +231,15 @@ class DetectionConfig:
     # ledger chain), the template window is a fragment, not a head.
     notehead_max_component_width_u: float = 2.8
     notehead_beam_component_aspect: float = 4.0
+    # Stem suppression cuts a slanted beam into short bars that are head-sized.
+    # Such a bar is recognisable locally: its component is a thin stroke much
+    # longer than the candidate window and no head can be that long and thin.
+    # A head merged with beam ink stays thicker than `max_height`, and a head
+    # whose own component is head-sized never satisfies the window ratio.
+    notehead_beam_fragment_min_span_u: float = 2.0
+    notehead_beam_fragment_window_ratio: float = 1.5
+    notehead_beam_fragment_max_height_u: float = 1.2
+    notehead_beam_fragment_min_aspect: float = 2.2
     # Template-only windows whose actual ink is smaller than this are
     # dots or line fragments, not noteheads.
     notehead_template_min_ink_u2: float = 0.22

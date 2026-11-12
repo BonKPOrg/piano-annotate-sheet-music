@@ -29,6 +29,7 @@ try:  # package import (tests, pipeline)
     from .models import Notehead, PageGeometry, StaffGeometry
     from .notehead_preprocessor import (
         StaffBand,
+        horizontal_run_lengths,
         prepare_staff_band,
         save_preprocessing_debug,
     )
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - direct script use
     from models import Notehead, PageGeometry, StaffGeometry  # type: ignore
     from notehead_preprocessor import (  # type: ignore
         StaffBand,
+        horizontal_run_lengths,
         prepare_staff_band,
         save_preprocessing_debug,
     )
@@ -490,8 +492,14 @@ def _line_aware_fill(
     line_y: list[float],
     staff_space: float,
     config: DetectionConfig = DEFAULT_CONFIG,
+    extra_rows: list[float] | None = None,
 ) -> tuple[float, int]:
-    """Ink fraction inside a bbox, ignoring rows near known staff lines."""
+    """Ink fraction inside a bbox, ignoring staff and ledger rows.
+
+    ``extra_rows`` carries ledger lines: they are not staff lines, so they are
+    not part of ``line_y``, but their ink crosses a hollow ring exactly like a
+    staff line and must be excluded the same way.
+    """
     clipped = _clip_bbox(bbox, original_band.shape, origin)
     if clipped is None:
         return 0.0, 0
@@ -500,8 +508,10 @@ def _line_aware_fill(
     rows = np.arange(top, bottom + 1, dtype=float) + float(origin[1])
 
     exclude = np.zeros(rows.shape, dtype=bool)
-    if line_y:
-        reference = np.asarray(line_y, dtype=float)
+    reference_rows = [float(value) for value in line_y]
+    reference_rows.extend(float(value) for value in (extra_rows or ()))
+    if reference_rows:
+        reference = np.asarray(reference_rows, dtype=float)
         tolerance = config.notehead_line_aware_band_u * staff_space
         exclude = np.min(np.abs(rows[:, None] - reference[None, :]), axis=1) <= tolerance
 
@@ -522,6 +532,7 @@ def contour_proposals(
     line_y: list[float],
     staff_space: float,
     config: DetectionConfig = DEFAULT_CONFIG,
+    ledger_y: list[float] | None = None,
 ) -> list[NoteheadProposal]:
     """Hollow-head proposals from contours that enclose a child hole."""
     if working.size == 0:
@@ -572,7 +583,13 @@ def contour_proposals(
         pad = max(0, int(config.notehead_hollow_ring_pad_px))
         ring_bbox = (bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad)
         ring_fill, _valid = _line_aware_fill(
-            original_band, ring_bbox, origin, line_y, u, config
+            original_band,
+            ring_bbox,
+            origin,
+            line_y,
+            u,
+            config,
+            extra_rows=list(ledger_y or ()),
         )
         if not (
             config.notehead_hollow_ring_min_fill
@@ -605,6 +622,409 @@ def contour_proposals(
         )
 
     return proposals
+
+
+def _merge_split_holes(
+    components: list[dict[str, float]],
+    exclude_rows: list[float],
+    origin: tuple[int, int],
+    tolerance: float,
+    staff_space: float,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> list[list[dict[str, float]]]:
+    """Group hole fragments that one staff or ledger line has cut apart.
+
+    Two fragments are one hole when the only rows between them are line rows
+    and their union is no wider than a head. A chord that merely stacks two
+    heads is separated by ring ink, not by a line row, so its heads stay
+    separate.
+    """
+    if len(components) < 2:
+        return [[component] for component in components]
+
+    reference = np.asarray(exclude_rows, dtype=float) if exclude_rows else None
+    max_gap = int(config.notehead_hollow_split_max_gap_px)
+    max_width = config.notehead_hollow_split_max_width_u * float(staff_space)
+    parent = list(range(len(components)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for first in range(len(components)):
+        for second in range(first + 1, len(components)):
+            one, other = components[first], components[second]
+            top, bottom = (one, other) if one["y"] < other["y"] else (other, one)
+            gap_start = int(top["y"] + top["h"])
+            gap_end = int(bottom["y"])
+            if gap_end <= gap_start or gap_end - gap_start > max_gap:
+                continue
+            left = min(one["x"], other["x"])
+            right = max(one["x"] + one["w"] - 1, other["x"] + other["w"] - 1)
+            if right - left + 1 > max_width:
+                continue
+            if reference is not None and reference.size:
+                rows = np.arange(gap_start, gap_end, dtype=float) + float(origin[1])
+                if not np.all(
+                    np.min(np.abs(rows[:, None] - reference[None, :]), axis=1)
+                    <= tolerance
+                ):
+                    continue
+            parent[find(first)] = find(second)
+
+    groups: dict[int, list[dict[str, float]]] = {}
+    for index, component in enumerate(components):
+        groups.setdefault(find(index), []).append(component)
+    return list(groups.values())
+
+
+def hole_proposals(
+    original_band: np.ndarray,
+    origin: tuple[int, int],
+    line_y: list[float],
+    staff_space: float,
+    ledger_y: list[float] | None = None,
+    clef_limit: int = 0,
+    all_line_y: list[float] | None = None,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> list[NoteheadProposal]:
+    """Hollow proposals seeded by enclosed background holes.
+
+    A hollow head is a ring around a hole, so its interior contains background;
+    a filled head is solid and contains none. The hole is read from the
+    **un-suppressed** band because a staff or ledger line may split it in two and
+    stem suppression may remove one wall of the ring; requiring a closed contour
+    after suppression loses exactly those heads. This is the ledger-aware part:
+    the fragments a line cuts apart are merged back into one hole, and the line
+    rows are excluded from the ring measurements, so a line crossing the head
+    neither closes the hole nor counts as ring ink. ``all_line_y`` carries every
+    staff and ledger row on the page: a neighbouring staff's ledger crosses the
+    head exactly like this staff's own lines, and a band can contain both.
+
+    Only enclosed background regions are used (touching the band border means
+    open paper), and each seeded head must pass four independent local tests:
+
+    * the hole is outside the clef/time-signature zone,
+    * every stroke bounding the hole is a short ring wall, not a longer beam or
+      staff stroke passing through the hole level,
+    * the box built from the hole's own walls has head size, a ring fill and an
+      open interior,
+    * ring ink appears on at least ``notehead_hollow_min_ring_sides`` of the
+      box's four walls (a clef loop or an open gap has fewer).
+    """
+    if original_band.size == 0:
+        raise ValueError("band is empty")
+    u = float(staff_space)
+    if u <= 0:
+        raise ValueError("staff_space must be positive")
+
+    height, width = original_band.shape
+    ink = original_band > 0
+    exclude_rows = [float(value) for value in (all_line_y or line_y)]
+    exclude_rows.extend(float(value) for value in (ledger_y or ()))
+    tolerance = config.notehead_line_aware_band_u * u
+
+    min_hole = config.notehead_hollow_min_hole_u2 * u * u
+    max_hole = config.notehead_hollow_max_hole_u2 * u * u
+    margin = max(2, int(round(config.notehead_hollow_hole_margin_u * u)))
+    pad = max(0, int(config.notehead_hollow_ring_pad_px))
+    run_lengths = horizontal_run_lengths(ink)
+    max_wall_run = config.notehead_hollow_max_wall_run_u * u
+
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(
+        (~ink).astype(np.uint8), connectivity=4
+    )
+
+    components: list[dict[str, float]] = []
+    for index in range(1, count):
+        x, y, w, h, area = stats[index]
+        if area < min_hole or area > max_hole:
+            continue
+        # Background touching the band border is paper, not a hole.
+        if x == 0 or y == 0 or x + w >= width or y + h >= height:
+            continue
+        components.append(
+            {
+                "index": float(index),
+                "x": float(x),
+                "y": float(y),
+                "w": float(w),
+                "h": float(h),
+                "area": float(area),
+                "cx": float(centroids[index][0]),
+                "cy": float(centroids[index][1]),
+            }
+        )
+
+    proposals: list[NoteheadProposal] = []
+    for members in _merge_split_holes(
+        components, exclude_rows, origin, tolerance, u, config
+    ):
+        total_area = sum(member["area"] for member in members)
+        if total_area > max_hole:
+            continue
+        hole_x = sum(member["cx"] * member["area"] for member in members) / total_area
+        hole_y = sum(member["cy"] * member["area"] for member in members) / total_area
+        if clef_limit and hole_x < float(clef_limit):
+            continue
+
+        hole_left = int(min(member["x"] for member in members))
+        hole_right = int(max(member["x"] + member["w"] - 1 for member in members))
+        hole_top = int(min(member["y"] for member in members))
+        hole_bottom = int(max(member["y"] + member["h"] - 1 for member in members))
+        hole_width = hole_right - hole_left + 1
+
+        left = max(0, int(round(hole_x)) - margin)
+        right = min(width - 1, int(round(hole_x)) + margin)
+        top = max(0, int(round(hole_y)) - margin)
+        bottom = min(height - 1, int(round(hole_y)) + margin)
+        if right - left < 3 or bottom - top < 3:
+            continue
+
+        rows = np.arange(top, bottom + 1, dtype=float) + float(origin[1])
+        valid_rows = np.ones(rows.shape, dtype=bool)
+        if exclude_rows:
+            reference = np.asarray(exclude_rows, dtype=float)
+            valid_rows = (
+                np.min(np.abs(rows[:, None] - reference[None, :]), axis=1) > tolerance
+            )
+        if not np.any(valid_rows):
+            continue
+
+        # A ring wall is short. If any stroke bounding the hole is longer than
+        # a stroke of a head can be, the hole sits inside a beam (or a line),
+        # and the enclosed background is a beam loop, not a notehead hole.
+        wall_run = 0
+        reference_rows = np.asarray(exclude_rows, dtype=float) if exclude_rows else None
+        for member in members:
+            hole_rows, hole_columns = np.nonzero(labels == int(member["index"]))
+            for row in np.unique(hole_rows):
+                if reference_rows is not None and reference_rows.size:
+                    # A staff/ledger row is a line, not a ring wall; its long
+                    # horizontal run says nothing about the head's stroke.
+                    page_row = float(row) + float(origin[1])
+                    if (
+                        np.min(np.abs(reference_rows - page_row))
+                        <= tolerance
+                    ):
+                        continue
+                row_columns = hole_columns[hole_rows == row]
+                for column in (int(row_columns.min()) - 1, int(row_columns.max()) + 1):
+                    if 0 <= column < width and ink[row, column]:
+                        wall_run = max(wall_run, int(run_lengths[row, column]))
+        if wall_run > max_wall_run:
+            continue
+
+        # Head box from the ring that actually walls the hole: the nearest ink
+        # above, below and beside the hole. Those rows and columns are the
+        # ring's outer stroke, so the box is the head itself; padding it would
+        # put the measured walls in background and hide the ring's own walls
+        # from the side test.
+        #
+        # Line rows are deliberately *not* excluded wholesale here. A ring
+        # stroke can sit right next to a staff line, and a head crossed by a
+        # ledger is walled by that very line. Only the line stroke itself is
+        # skipped: otherwise the gap between two adjacent heads, bounded above
+        # and below by staff lines, would look like a hollow head.
+        wall_ok = np.ones(bottom - top + 1, dtype=bool)
+        if exclude_rows:
+            reference = np.asarray(exclude_rows, dtype=float)
+            wall_rows_page = np.arange(top, bottom + 1, dtype=float) + float(origin[1])
+            wall_ok = (
+                np.min(
+                    np.abs(wall_rows_page[:, None] - reference[None, :]), axis=1
+                )
+                > float(config.notehead_hollow_wall_line_tolerance_px)
+            )
+        search_rows = np.nonzero(wall_ok)[0] + top
+        above = search_rows[search_rows < hole_top]
+        below = search_rows[search_rows > hole_bottom]
+        above = above[
+            ink[above, hole_left:hole_right + 1].any(axis=1)
+        ]
+        below = below[
+            ink[below, hole_left:hole_right + 1].any(axis=1)
+        ]
+        if above.size == 0 or below.size == 0:
+            continue
+        box_top = int(above[-1])
+        box_bottom = int(below[0])
+
+        wall_columns = np.nonzero(
+            ink[hole_top:hole_bottom + 1, left:right + 1].any(axis=0)
+        )[0] + left
+        left_walls = wall_columns[wall_columns < hole_left]
+        right_walls = wall_columns[wall_columns > hole_right]
+        if left_walls.size == 0 or right_walls.size == 0:
+            continue
+        box_left = int(left_walls[-1])
+        box_right = int(right_walls[0])
+
+        # The chosen top/bottom walls must be short ring strokes. A thick line
+        # can put its edge row just outside the line tolerance, so proximity
+        # alone is not enough: the wall row would still run across the whole
+        # measure, which no notehead ring does.
+        box_wall_run = 0
+        for row in (box_top, box_bottom):
+            segment = run_lengths[row, box_left:box_right + 1]
+            if segment.size:
+                box_wall_run = max(box_wall_run, int(segment.max()))
+        if box_wall_run > max_wall_run:
+            continue
+
+        box_width = box_right - box_left + 1
+        box_height = box_bottom - box_top + 1
+        if not (
+            config.notehead_hollow_min_width_u * u
+            <= box_width
+            <= config.notehead_hollow_max_width_u * u
+        ):
+            continue
+        if not (
+            config.notehead_hollow_min_height_u * u
+            <= box_height
+            <= config.notehead_hollow_max_height_u * u
+        ):
+            continue
+
+        bbox = (
+            box_left + origin[0],
+            box_top + origin[1],
+            box_right + origin[0],
+            box_bottom + origin[1],
+        )
+        ring_bbox = (bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad)
+        ring_fill, _valid = _line_aware_fill(
+            original_band,
+            ring_bbox,
+            origin,
+            line_y,
+            u,
+            config,
+            extra_rows=exclude_rows,
+        )
+        fill_cap = config.notehead_hollow_ring_max_fill
+        # A line crossing the head box biases the line-aware fill upwards: the
+        # excluded line band removes mostly background interior rows, leaving
+        # the ring's own strokes over-represented. The higher cap applies then,
+        # exactly as it does for a hole the line has split. Other gates (hole
+        # size, wall length, interior gap, ring sides) still decide the head.
+        crosses_line = any(
+            float(bbox[1]) <= float(row) <= float(bbox[3])
+            for row in exclude_rows
+        )
+        if crosses_line or (
+            len(members) > 1
+            and hole_width >= config.notehead_hollow_split_min_interior_width_u * u
+        ):
+            fill_cap = max(fill_cap, config.notehead_hollow_ring_max_fill_split)
+        if not (
+            config.notehead_hollow_ring_min_fill
+            <= ring_fill
+            <= fill_cap
+        ):
+            continue
+
+        # The hole must sit inside the box, and the box interior must be open
+        # on rows that are not lines — this is what separates a ring from a
+        # solid head with a one-pixel gap.
+        inner_left, inner_right = box_left + 1, box_right - 1
+        inner_top, inner_bottom = box_top + 1, box_bottom - 1
+        if (
+            inner_right < inner_left
+            or inner_bottom < inner_top
+            or not (inner_left <= hole_x <= inner_right)
+            or not (inner_top <= hole_y <= inner_bottom)
+        ):
+            continue
+        inner_rows = valid_rows[
+            inner_top - top:inner_bottom - top + 1
+        ]
+        if not np.any(inner_rows):
+            continue
+        inner = ink[
+            inner_top:inner_bottom + 1, inner_left:inner_right + 1
+        ]
+        interior_gap = float((~inner[inner_rows]).mean())
+        if interior_gap < config.notehead_hollow_min_interior_gap:
+            continue
+
+        # Ring evidence on the box's own walls. A hollow head is walled on
+        # every side, so a real ring clears this on all four; a clef loop or an
+        # open gap between glyphs has ink on too few of them.
+        box_valid = valid_rows[box_top - top:box_bottom - top + 1]
+        wall_fills: list[float] = []
+        for side in ("top", "bottom", "left", "right"):
+            if side in ("top", "bottom"):
+                row = box_top if side == "top" else box_bottom
+                if not valid_rows[row - top]:
+                    # A staff/ledger row walls the head by definition.
+                    wall_fills.append(1.0)
+                    continue
+                wall = ink[row, box_left:box_right + 1]
+            else:
+                column = box_left if side == "left" else box_right
+                wall = ink[box_top:box_bottom + 1, column][box_valid]
+            wall_fills.append(float(wall.mean()) if wall.size else 0.0)
+        ring_sides = sum(
+            1
+            for fill in wall_fills
+            if fill >= config.notehead_hollow_min_ring_side_fill
+        )
+        if ring_sides < config.notehead_hollow_min_ring_sides:
+            continue
+
+        aspect = float(box_width) / float(box_height) if box_height else 0.0
+        fill_score = _clamp(1.0 - abs(ring_fill - 0.35) / 0.35)
+        aspect_score = float(np.exp(-((aspect - 1.35) / 0.65) ** 2))
+        score = _clamp(0.50 * fill_score + 0.30 * aspect_score + 0.20)
+
+        proposals.append(
+            NoteheadProposal(
+                center_x=_bbox_center(bbox)[0],
+                center_y=_bbox_center(bbox)[1],
+                bbox=bbox,
+                kind="hollow",
+                channel="contour",
+                score=score,
+                diagnostics={
+                    "ring_fill": ring_fill,
+                    "hole_area_u2": float(total_area) / (u * u),
+                    "hole_fragments": float(len(members)),
+                    "hole_width_u": float(hole_width) / u,
+                    "interior_gap": interior_gap,
+                    "hole_based": 1.0,
+                    "wall_run": float(wall_run),
+                    "ring_sides": float(ring_sides),
+                    "fill_ratio": ring_fill,
+                    "aspect": aspect,
+                },
+            )
+        )
+
+    return _cluster_hole_proposals(proposals, u)
+
+
+def _cluster_hole_proposals(
+    proposals: list[NoteheadProposal], staff_space: float
+) -> list[NoteheadProposal]:
+    """Keep one proposal per head when a split hole seeds several boxes."""
+    if len(proposals) < 2:
+        return proposals
+    max_dx = 0.60 * staff_space
+    max_dy = 0.60 * staff_space
+    kept: list[NoteheadProposal] = []
+    for proposal in sorted(proposals, key=lambda item: item.score, reverse=True):
+        if any(
+            abs(proposal.center_x - other.center_x) <= max_dx
+            and abs(proposal.center_y - other.center_y) <= max_dy
+            for other in kept
+        ):
+            continue
+        kept.append(proposal)
+    return kept
 
 
 # ---------------------------------------------------------------------------
@@ -813,11 +1233,25 @@ def fuse_proposals(
             preferred = ("template",)
 
         chosen = None
-        for channel in preferred:
-            matches = [item for item in cluster if item.channel == channel]
-            if matches:
-                chosen = max(matches, key=lambda item: item.score)
-                break
+        # The hole channel measures the ring directly on the unsuppressed
+        # band, so for a hollow head its box is the ledger-aware geometry. A
+        # legacy contour can win the score comparison with an outer box that
+        # spills into the next head of a stacked chord; when both describe the
+        # same hollow head, keep the hole-measured box.
+        if kind == "hollow":
+            measured = [
+                item
+                for item in cluster
+                if item.diagnostics.get("hole_based", 0.0) >= 1.0
+            ]
+            if measured:
+                chosen = max(measured, key=lambda item: item.score)
+        if chosen is None:
+            for channel in preferred:
+                matches = [item for item in cluster if item.channel == channel]
+                if matches:
+                    chosen = max(matches, key=lambda item: item.score)
+                    break
         if chosen is None:
             chosen = max(cluster, key=lambda item: item.score)
 
@@ -1062,6 +1496,22 @@ def filter_candidates(
             rejected.append(_reject(candidate, "beam"))
             continue
 
+        # Stem suppression splits a slanted beam into short bars whose local
+        # shape is head-sized, but the bar's component is still a thin stroke
+        # spanning several head widths. Read that as beam ink, not a head.
+        # The test is local to the component under the window: a genuine head
+        # contributes a head-sized component (window ratio ~1), and a head
+        # sharing ink with a beam keeps a component taller than a stroke.
+        if (
+            comp_width_u >= config.notehead_beam_fragment_min_span_u
+            and comp_width_u
+            >= config.notehead_beam_fragment_window_ratio * width_u
+            and comp_height_u <= config.notehead_beam_fragment_max_height_u
+            and comp_aspect >= config.notehead_beam_fragment_min_aspect
+        ):
+            rejected.append(_reject(candidate, "beam_fragment"))
+            continue
+
         if candidate.kind == "filled":
             if fill < config.notehead_min_fill_ratio:
                 rejected.append(_reject(candidate, "fill"))
@@ -1231,9 +1681,9 @@ def associate_candidates(
 
     for candidate in candidates:
         best_staff: StaffGeometry | None = None
-        best_key: tuple[float, float, int] | None = None
         best_lattice = float("inf")
         best_distance = float("inf")
+        options: list[tuple[float, float, StaffGeometry]] = []
 
         for staff in staves:
             staff_u = float(staff.staff_space) or u
@@ -1243,12 +1693,22 @@ def associate_candidates(
             lattice = _lattice_error(candidate.center_y, staff, staff_u)
             if distance > max_distance or lattice > lattice_tolerance:
                 continue
-            key = (distance, lattice, staff.staff_id)
-            if best_key is None or key < best_key:
-                best_key = key
-                best_staff = staff
-                best_lattice = lattice
-                best_distance = distance
+            options.append((distance, lattice, staff))
+
+        if options:
+            nearest_distance = min(option[0] for option in options)
+            # A head in the gap between two staves can be a byte of pixel
+            # quantisation from either. Treat distances within that tolerance
+            # as a tie and use the musical lattice, then the lower staff id.
+            tie_tolerance = config.notehead_owner_tie_u * u
+            tied = [
+                option
+                for option in options
+                if option[0] <= nearest_distance + tie_tolerance
+            ]
+            best_distance, best_lattice, best_staff = min(
+                tied, key=lambda option: (option[1], option[2].staff_id)
+            )
 
         if best_staff is None:
             # Distinguish a band miss from a lattice miss for debugging.
@@ -1299,6 +1759,41 @@ def associate_candidates(
 # Band-level collection
 # ---------------------------------------------------------------------------
 
+def _clef_zone_limit(
+    working: np.ndarray,
+    staff: StaffGeometry,
+    origin: tuple[int, int],
+    staff_space: float,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> int:
+    """Exclusive band-x end of the clef/time-signature zone, or 0 if absent.
+
+    Detection is conditional: a large tall glyph must be present, or Phase 03
+    must already have identified the clef. A band without a clef has no zone,
+    so synthetic staves without clefs are not damaged.
+    """
+    height, width = working.shape
+    zone_width = int(round(config.notehead_clef_zone_u * staff_space))
+    left = int(staff.left) - origin[0]
+    limit = max(0, min(width, left + zone_width))
+    if limit <= 0:
+        return 0
+
+    if staff.clef is not None:
+        return limit
+
+    zone = working[:, :limit]
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        zone, connectivity=8
+    )
+    min_height = 3.0 * staff_space
+    for index in range(1, count):
+        _x, _y, _w, h, _area = stats[index]
+        if h >= min_height:
+            return limit
+    return 0
+
+
 def _clef_mask(
     working: np.ndarray,
     staff: StaffGeometry,
@@ -1306,33 +1801,9 @@ def _clef_mask(
     staff_space: float,
     config: DetectionConfig = DEFAULT_CONFIG,
 ) -> None:
-    """Zero the clef/time-signature zone when it actually contains a clef.
-
-    Masking is conditional: a large tall glyph must be present, or Phase 03
-    must already have identified the clef. A band without a clef keeps every
-    pixel, so synthetic staves without clefs are not damaged.
-    """
-    height, width = working.shape
-    zone_width = int(round(config.notehead_clef_zone_u * staff_space))
-    left = int(staff.left) - origin[0]
-    limit = max(0, min(width, left + zone_width))
-    if limit <= 0:
-        return
-
-    has_clef = staff.clef is not None
-    if not has_clef:
-        zone = working[:, :limit]
-        count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
-            zone, connectivity=8
-        )
-        min_height = 3.0 * staff_space
-        for index in range(1, count):
-            _x, _y, _w, h, _area = stats[index]
-            if h >= min_height:
-                has_clef = True
-                break
-
-    if has_clef:
+    """Zero the clef/time-signature zone when it actually contains a clef."""
+    limit = _clef_zone_limit(working, staff, origin, staff_space, config)
+    if limit > 0:
         working[:, :limit] = 0
 
 
@@ -1350,6 +1821,7 @@ def _band_proposals(
     proposals.extend(
         component_proposals(working, band.origin, staff.staff_space, config)
     )
+    ledger_y = [float(line.y) for line in staff.ledger_lines]
     proposals.extend(
         contour_proposals(
             working,
@@ -1358,6 +1830,21 @@ def _band_proposals(
             all_line_y,
             staff.staff_space,
             config,
+            ledger_y=ledger_y,
+        )
+    )
+    proposals.extend(
+        hole_proposals(
+            band.band,
+            band.origin,
+            staff.line_y,
+            staff.staff_space,
+            ledger_y=ledger_y,
+            clef_limit=_clef_zone_limit(
+                working, staff, band.origin, staff.staff_space, config
+            ),
+            all_line_y=all_line_y,
+            config=config,
         )
     )
     proposals.extend(
@@ -1390,7 +1877,14 @@ def _run_detection(
         return NoteheadDetectionResult([], [], [], [], [])
 
     staves = list(page.iter_staves())
+    # Every staff line and ledger line on the page is a line the hollow-ring
+    # measurements must ignore: the bands of two staves overlap, so a band can
+    # contain the neighbouring staff's ledger ink as well as its own.
     all_line_y = [float(y) for staff in staves for y in staff.line_y]
+    all_line_y.extend(
+        float(line.y) for staff in staves for line in staff.ledger_lines
+    )
+    all_line_y = sorted(set(all_line_y))
 
     templates = load_notehead_templates(config=config)
     bands: list[tuple[StaffGeometry, StaffBand]] = []

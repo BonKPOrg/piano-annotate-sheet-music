@@ -98,13 +98,15 @@ def _as_uint8_mask(mask: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return (mask > 0).astype(np.uint8) * 255
 
 
-def _horizontal_run_lengths(ink: np.ndarray) -> np.ndarray:
+def horizontal_run_lengths(ink: np.ndarray) -> np.ndarray:
     """Return, per pixel, the length of its horizontal ink run.
 
     ``ink`` is a boolean array. Pixels that are not inked get ``0``. A staff
     line yields runs hundreds of pixels long, a beam tens, and a notehead
     only a handful (its widest row is roughly ``1.2u``). This separates
-    line/beam ink from notehead ink inside the same row.
+    line/beam ink from notehead ink inside the same row. The detector reuses
+    it for the same reason: a hollow head is walled by short ring strokes,
+    while a beam passes through the hole level as one long stroke.
     """
     height, width = ink.shape
     lengths = np.zeros((height, width), dtype=np.int32)
@@ -241,7 +243,7 @@ def build_line_mask(
                 if coverage[neighbour] < coverage_threshold:
                     continue
                 if run_lengths is None:
-                    run_lengths = _horizontal_run_lengths(band > 0)
+                    run_lengths = horizontal_run_lengths(band > 0)
                 mask[neighbour, run_lengths[neighbour] >= min_run] = 255
 
     # Ledger lines are already in the horizontal opening when strong. When

@@ -11,7 +11,7 @@ import pytest
 
 from src.clef_detector import detect_clefs
 from src.config import DEFAULT_CONFIG
-from src.image_processor import binarize_image
+from src.image_processor import binarize_image, preprocess_image
 from src.models import Measure, Notehead, PageGeometry, StaffGeometry, SystemGeometry
 from src.notehead_detector import (
     NoteheadCandidate,
@@ -24,6 +24,7 @@ from src.notehead_detector import (
     draw_noteheads,
     filter_candidates,
     fuse_proposals,
+    hole_proposals,
     load_notehead_templates,
     notehead_table,
     render_noteheads,
@@ -1337,3 +1338,463 @@ def test_detection_handles_clipped_band_at_page_top():
     matches = nearby(result.noteheads, 120, 33, tolerance=3.0)
     assert len(matches) == 1
     assert matches[0].notehead_type == "filled"
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: beam rejection must not cost genuine noteheads
+# ---------------------------------------------------------------------------
+
+def _add_stem_and_beam(
+    image: np.ndarray,
+    x: float,
+    y: float,
+    u: float,
+    slant_u: float = 0.0,
+    origin_x: float | None = None,
+    span_u: float = 2.2,
+) -> tuple[int, int]:
+    """Draw an up-stem at the head's right edge and one beam through its top.
+
+    ``slant_u`` tilts the far end of the beam down by that many staff spaces,
+    which reproduces the slanted 16th-note beams on the real sample.
+    """
+    stem_x = int(round(x + 0.55 * u))
+    stem_top = int(round(y - 3.2 * u))
+    cv2.line(
+        image,
+        (stem_x, int(round(y))),
+        (stem_x, stem_top),
+        0,
+        max(1, int(round(0.12 * u))),
+    )
+    start = origin_x if origin_x is not None else stem_x
+    cv2.line(
+        image,
+        (int(round(start)), stem_top),
+        (int(round(stem_x + span_u * u)), int(round(stem_top + slant_u * u))),
+        0,
+        max(2, int(round(0.28 * u))),
+    )
+    return stem_x, stem_top
+
+
+def test_keeps_filled_head_attached_to_horizontal_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 9.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "filled", u)
+    _add_stem_and_beam(image, x, y, u, slant_u=0.0)
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    matches = nearby(result.noteheads, x, y, tolerance=3.5)
+    assert len(matches) == 1
+    assert matches[0].notehead_type == "filled"
+
+
+def test_keeps_filled_head_attached_to_slanted_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 9.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "filled", u)
+    _add_stem_and_beam(image, x, y, u, slant_u=0.8)
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=3.5)) == 1
+
+
+def test_keeps_head_touching_stem_and_beam_at_once():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x, y = 40 + 9.0 * u, 50 + 2.0 * u
+    draw_notehead(image, x, y, "filled", u)
+    # Stem drawn through the head centre, so head, stem and beam share ink.
+    stem_top = int(round(y - 3.2 * u))
+    cv2.line(image, (int(round(x)), int(round(y))), (int(round(x)), stem_top), 0,
+             max(1, int(round(0.12 * u))))
+    cv2.line(image, (int(round(x)), stem_top),
+             (int(round(x + 2.4 * u)), int(round(stem_top + 0.4 * u))), 0,
+             max(2, int(round(0.28 * u))))
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    assert len(nearby(result.noteheads, x, y, tolerance=3.5)) == 1
+
+
+def test_rejects_beam_wedge_without_notehead():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x0, y0 = int(40 + 6.0 * u), int(50 + 4.3 * u)
+    wedge = np.array(
+        [
+            [x0, y0],
+            [x0 + int(round(2.9 * u)), y0 + int(round(0.5 * u))],
+            [x0 + int(round(2.7 * u)), y0 + int(round(1.0 * u))],
+        ],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(image, [wedge], 0)
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    centre_x, centre_y = float(x0 + 1.4 * u), float(y0 + 0.5 * u)
+    assert not nearby(result.noteheads, centre_x, centre_y, tolerance=4.0)
+
+
+def test_rejects_stem_mask_fragment_of_a_beam_without_notehead():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x0, y0 = int(40 + 6.0 * u), int(50 + 1.4 * u)
+    cv2.rectangle(
+        image,
+        (x0, y0),
+        (x0 + int(round(3.0 * u)), y0 + int(round(0.7 * u))),
+        0,
+        -1,
+    )
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    centre_x, centre_y = float(x0 + 1.5 * u), float(y0 + 0.35 * u)
+    assert not nearby(result.noteheads, centre_x, centre_y, tolerance=4.0)
+
+
+def test_filter_rejects_bar_fragment_but_keeps_the_head_beside_it():
+    """Unit-level check of the beam-fragment gate on identical ink scale."""
+    u = 16.0
+    ink = np.zeros((80, 160), dtype=np.uint8)
+    # 2.5u x 0.875u bar: the shape stem suppression leaves of a beam, short
+    # enough to miss the older component-width beam gate.
+    ink[33:47, 60:100] = 255
+    band = make_band(ink)
+
+    fragment = make_candidate(80, 40, width=20, height=14)
+    fragment.diagnostics["staff_space"] = u
+    accepted, rejected = filter_candidates([fragment], {1: band})
+
+    assert accepted == []
+    assert outgoing_reason(rejected) == "beam_fragment"
+
+    # The same component geometry around a head-sized window is a head.
+    head_ink = np.zeros((80, 160), dtype=np.uint8)
+    cv2.ellipse(head_ink, (80, 40), (11, 7), -20, 0, 360, 255, -1)
+    head_band = make_band(head_ink)
+    head = make_candidate(80, 40, width=20, height=14)
+    head.diagnostics["staff_space"] = u
+    accepted_head, rejected_head = filter_candidates([head], {1: head_band})
+
+    assert rejected_head == []
+    assert len(accepted_head) == 1
+
+
+def test_keeps_two_heads_connected_by_one_beam():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    y = 50 + 2.0 * u
+    first_x, second_x = 40 + 8.0 * u, 40 + 11.0 * u
+    draw_notehead(image, first_x, y, "filled", u)
+    draw_notehead(image, second_x, y, "filled", u)
+    stem_top = int(round(y - 3.2 * u))
+    for x in (first_x, second_x):
+        cv2.line(image, (int(round(x + 0.55 * u)), int(round(y))),
+                 (int(round(x + 0.55 * u)), stem_top), 0, max(1, int(round(0.12 * u))))
+    cv2.line(image, (int(round(first_x + 0.55 * u)), stem_top),
+             (int(round(second_x + 0.55 * u)), stem_top), 0,
+             max(2, int(round(0.28 * u))))
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    assert len(nearby(result.noteheads, first_x, y, tolerance=3.5)) == 1
+    assert len(nearby(result.noteheads, second_x, y, tolerance=3.5)) == 1
+
+
+def test_beam_fragment_gate_keeps_chord_seconds_separate():
+    u = 16
+    image = make_score_image(systems=1, staff_space=u)
+    x = 40 + 13.0 * u
+    lower = (x, 50 + 1.5 * u)
+    upper = (x + 0.7 * u, 50 + 1.0 * u)  # engraved second: 0.5u up, 0.7u right
+    draw_notehead(image, *lower, "filled", u)
+    draw_notehead(image, *upper, "filled", u)
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    assert len(nearby(result.noteheads, *lower, tolerance=2.5)) == 1
+    assert len(nearby(result.noteheads, *upper, tolerance=2.5)) == 1
+
+
+def test_keeps_dense_beamed_row_at_real_scale():
+    """Fix 1 + Fix 2 together: heads on a staff line inside a beamed run."""
+    u = 6
+    image = make_score_image(systems=1, staff_space=u)
+    y = 50 + 2.0 * u  # on a staff line
+    xs = [40 + 10.0 * u, 40 + 13.0 * u, 40 + 16.0 * u]
+    for x in xs:
+        draw_notehead(image, x, y, "filled", u)
+    beam_top = int(round(y - 3.2 * u))
+    for x in xs:
+        cv2.line(image, (int(round(x + 0.55 * u)), int(round(y))),
+                 (int(round(x + 0.55 * u)), beam_top), 0, 1)
+    cv2.line(image, (int(round(xs[0] + 0.55 * u)), beam_top),
+             (int(round(xs[-1] + 0.55 * u)), beam_top), 0, 2)
+
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    result = detect_noteheads_debug(binary, page)
+
+    for x in xs:
+        assert len(nearby(result.noteheads, x, y, tolerance=3.0)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: ledger-aware hollow-hole detection
+# ---------------------------------------------------------------------------
+
+def _hollow_channel(image, staff_id: int = 1, extra_lines=()):
+    """Run only the hole channel on one staff band of a synthetic page.
+
+    ``extra_lines`` are synthetic staff/ledger rows that the caller drew but
+    that the staff detector does not have to recognise; they are declared as
+    line rows so the test exercises the ledger-aware path deterministically.
+    """
+    binary = binarize_image(image, threshold=200)
+    page = detect_staff_geometry(binary)
+    staff = next(item for item in page.iter_staves() if item.staff_id == staff_id)
+    band = prepare_staff_band(binary, staff, DEFAULT_CONFIG)
+    all_line_y = [float(value) for item in page.iter_staves() for value in item.line_y]
+    all_line_y.extend(
+        float(line.y) for item in page.iter_staves() for line in item.ledger_lines
+    )
+    all_line_y.extend(float(value) for value in extra_lines)
+    ledger_y = [float(line.y) for line in staff.ledger_lines]
+    ledger_y.extend(float(value) for value in extra_lines)
+
+    untouched = band.band.copy()
+    proposals = hole_proposals(
+        band.band,
+        band.origin,
+        staff.line_y,
+        staff.staff_space,
+        ledger_y=ledger_y,
+        all_line_y=sorted(set(all_line_y)),
+        config=DEFAULT_CONFIG,
+    )
+    # The channel reads the band and never writes to it.
+    assert np.array_equal(band.band, untouched)
+    return proposals
+
+
+def _hollow_page(staff_space: int = 16):
+    return make_score_image(systems=1, staff_space=staff_space)
+
+
+def test_hole_channel_finds_hollow_without_ledger_line():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 7 * u, 50 + 1.5 * u
+    draw_notehead(image, x, y, "hollow", u)
+
+    proposals = _hollow_channel(image)
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].kind == "hollow"
+
+
+def test_hole_channel_finds_hollow_crossed_by_one_ledger_line():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 9 * u, 50 + 5.0 * u
+    draw_notehead(image, x, y, "hollow", u)
+    # A ledger drawn after the head, so it crosses the ring and its hole.
+    cv2.line(image, (int(x - 1.6 * u), int(y)), (int(x + 1.6 * u), int(y)), 0, 2)
+
+    proposals = _hollow_channel(image, extra_lines=(y,))
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].kind == "hollow"
+    assert matches[0].diagnostics["hole_fragments"] >= 2.0
+
+
+def test_hole_channel_finds_hollow_crossed_by_staff_line():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 11 * u, 50 + 2.0 * u  # on the middle staff line
+    draw_notehead(image, x, y, "hollow", u)
+
+    proposals = _hollow_channel(image)
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].kind == "hollow"
+
+
+def test_hole_channel_finds_hollow_with_partially_interrupted_hole():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 13 * u, 50 + 1.5 * u
+    draw_notehead(image, x, y, "hollow", u)
+    # A thin stroke through the hole splits its interior without closing it.
+    cv2.line(image, (int(x), int(y) - 3), (int(x), int(y) + 3), 0, 1)
+
+    proposals = _hollow_channel(image)
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].kind == "hollow"
+
+
+def test_hole_channel_finds_hollow_connected_to_stem():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 15 * u, 50 + 1.0 * u
+    draw_notehead(image, x, y, "hollow", u, stem=True)
+
+    proposals = _hollow_channel(image)
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].kind == "hollow"
+
+
+def test_hole_channel_finds_each_head_of_a_hollow_chord():
+    u = 16
+    image = _hollow_page(u)
+    centres = [(40 + 17 * u, 50 + 1.0 * u + index * u) for index in range(3)]
+    for x, y in centres:
+        draw_notehead(image, x, y, "hollow", u)
+
+    # The chord's bottom heads overlap the last staff rows, which makes the
+    # staff detector report duplicate rows near the heads and drop the lowest
+    # ones. Declare the rows the fixture actually drew so the channel is
+    # exercised with a correct line set (staff detection is a separate phase).
+    proposals = _hollow_channel(image, extra_lines=(50.5 + 3.0 * u, 50.5 + 4.0 * u))
+
+    for x, y in centres:
+        matches = nearby(proposals, x, y, tolerance=2.5)
+        assert len(matches) == 1, (x, y, [p.center_y for p in proposals])
+        assert matches[0].kind == "hollow"
+
+
+def test_hole_channel_ignores_filled_head_with_small_internal_gap():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 19 * u, 50 + 1.5 * u
+    draw_notehead(image, x, y, "filled", u)
+    cv2.rectangle(image, (int(x) - 1, int(y) - 1), (int(x), int(y)), 255, -1)
+
+    proposals = _hollow_channel(image)
+
+    assert not nearby(proposals, x, y, tolerance=3.0)
+
+
+def test_hole_channel_ignores_extra_ledger_lines_near_a_hollow_head():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 21 * u, 50 + 6.0 * u
+    draw_notehead(image, x, y, "hollow", u)
+    cv2.line(image, (int(x - 1.6 * u), int(y)), (int(x + 1.6 * u), int(y)), 0, 2)
+    extra = [y - u, y + u]
+    for row in extra:
+        cv2.line(image, (int(x - 1.6 * u), int(row)), (int(x + 1.6 * u), int(row)), 0, 2)
+
+    proposals = _hollow_channel(image, extra_lines=extra)
+
+    assert len(nearby(proposals, x, y, tolerance=2.5)) == 1
+    for row in extra:
+        assert not nearby(proposals, x, row, tolerance=2.0)
+
+
+def test_split_hole_is_merged_into_one_head_at_the_head_centre():
+    u = 16
+    image = _hollow_page(u)
+    x, y = 40 + 23 * u, 50 + 5.0 * u
+    draw_notehead(image, x, y, "hollow", u)
+    cv2.line(image, (int(x - 1.6 * u), int(y)), (int(x + 1.6 * u), int(y)), 0, 2)
+
+    proposals = _hollow_channel(image, extra_lines=(y,))
+
+    matches = nearby(proposals, x, y, tolerance=2.5)
+    assert len(matches) == 1
+    assert matches[0].diagnostics["hole_fragments"] >= 2.0
+    # The merged hole keeps the head centred instead of drifting to one piece.
+    assert abs(matches[0].center_y - y) <= 1.5
+
+
+def test_narrow_symbol_loop_does_not_use_the_split_fill_cap():
+    u = 16.0
+    ink = np.zeros((60, 60), dtype=np.uint8)
+    # A narrow loop (a clef or numeral interior) is ~0.25u wide, far narrower
+    # than a head interior, so the split-hole fill cap must not apply to it.
+    cv2.ellipse(ink, (30, 30), (4, 4), 0, 0, 360, 255, 2)
+    cv2.ellipse(ink, (30, 30), (1, 1), 0, 0, 360, 0, -1)
+    cv2.line(ink, (8, 30), (52, 30), 255, 1)
+
+    proposals = hole_proposals(
+        ink,
+        (0, 0),
+        [],
+        u,
+        ledger_y=[30.0],
+        all_line_y=[30.0],
+        config=DEFAULT_CONFIG,
+    )
+
+    assert proposals == []
+
+
+SAMPLE_PATH = PROJECT_ROOT / "samples" / "score.png"
+GROUND_TRUTH_PATH = PROJECT_ROOT / "tests" / "ground_truth" / "score_systems_1_2.json"
+
+
+@pytest.mark.skipif(not SAMPLE_PATH.exists(), reason="sample score is unavailable")
+def test_sample_staff3_gt61_hollow_chord_top_belongs_to_staff_3():
+    """GT[61] is the top head of a cross-staff chord and must stay on staff 3.
+
+    Its hole is cut by the ledger shared with the two lower heads, so the
+    legacy outer contour spreads down into the next head and pushes the box
+    centre over the staff-3/staff-4 boundary. The hole-measured box plus the
+    near-tie ownership rule keep the top head on staff 3 without moving the
+    two lower heads off staff 4.
+    """
+    preprocessed = preprocess_image(str(SAMPLE_PATH), threshold=200)
+    binary = preprocessed["binary"]
+    page = detect_clefs(binary, detect_staff_geometry(binary))
+    result = detect_noteheads_debug(binary, page)
+
+    notes = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))["notes"]
+    target = notes[61]
+    assert target["staff_id"] == 3
+    assert target["notehead_type"] == "hollow"
+
+    staff_3 = [item for item in result.noteheads if item.staff_id == 3]
+    matches = nearby(staff_3, target["center_x"], target["center_y"], tolerance=3.5)
+    assert len(matches) == 1
+    assert matches[0].notehead_type == "hollow"
+
+    staff_4 = [item for item in result.noteheads if item.staff_id == 4]
+    for index in (89, 90):
+        lower = notes[index]
+        assert lower["staff_id"] == 4
+        assert lower["notehead_type"] == "hollow"
+        lower_matches = nearby(
+            staff_4, lower["center_x"], lower["center_y"], tolerance=3.5
+        )
+        assert len(lower_matches) == 1
+        assert lower_matches[0].notehead_type == "hollow"
