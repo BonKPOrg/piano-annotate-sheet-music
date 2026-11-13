@@ -169,8 +169,20 @@ detector; it only requires `center_x`, `center_y`, `staff_id` and
 
 ## Real-image status
 
-At the time this workflow was added, `score_systems_1_2.json` is an empty
-`pending_manual_annotation` template. **No real-image precision, recall or F1
-is claimed until a human fills it in.** Do not infer ground truth from
-detector output and do not tune thresholds against an unverified annotation
-set.
+`score_systems_1_2.json` is **complete**: a human annotated 116 noteheads (110
+filled, 6 hollow) on staff IDs 1–4. It is frozen and must not be regenerated;
+the current evaluation on it is recorded in `PROJECT_CONTEXT.md` and the
+`fix-*.md` reports.
+
+`score_systems_3_5.json` is **complete**: a human annotated 171 noteheads (158
+filled, 13 hollow) on staff IDs 5–10 for systems 3–5. It was filled in from the
+8× staff crops prepared under `output/annotation/systems_3_5/`; the separated
+detector candidates in `candidates/` were never copied in. The first evaluation
+(192 predictions) gave detection TP/FP/FN 167/25/4, P 0.870, R 0.977, F1 0.920;
+the line-mask fix gave 170/28/1 (P 0.859, R 0.994, F1 0.921) and the
+ledger-aware ownership fix gave 171/27/0 (P 0.864, R 1.000, F1 0.927)
+and the dot/notch artifact gate gives 171/25/0 (P 0.872, R 1.000,
+F1 0.932).
+
+Do not infer ground truth from detector output and do not tune thresholds
+against an unverified annotation set.

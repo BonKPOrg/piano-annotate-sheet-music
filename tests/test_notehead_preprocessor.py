@@ -206,6 +206,116 @@ def test_line_mask_still_clears_plain_staff_rows():
 
 
 # ---------------------------------------------------------------------------
+# Pixel-level line mask: a component bbox must not erase notehead rows
+# ---------------------------------------------------------------------------
+
+def large_horizontal_component_band(
+    staff_space: int = 16, hollow: bool = False
+):
+    """A four-row horizontal component containing a head in its empty rows.
+
+    Rows y-2, y-1 and y+1 carry long runs that connect vertically to the
+    full-width staff line at y, so all four rows become one opened component.
+    The head sits in the gap between the long runs, so its own horizontal
+    runs are short and never belong to the opened component. Filling the
+    component bbox would erase those head rows; filling only the opened
+    pixels must keep them.
+    """
+    u = int(staff_space)
+    width = 20 * u
+    height = 6 * u
+    y = height // 2
+    cx = width // 2
+    gap = 2 * u
+    band = np.zeros((height, width), dtype=np.uint8)
+    band[y, :] = 255
+    for row in (y - 2, y - 1, y + 1):
+        band[row, 0:cx - gap] = 255
+        band[row, cx + gap:width] = 255
+    rx = max(3, int(round(0.45 * u)))
+    ry = max(2, int(round(0.35 * u)))
+    thickness = 2 if hollow else -1
+    cv2.ellipse(band, (cx, y), (rx, ry), 0, 0, 360, 255, thickness)
+    return band, y, cx, rx, ry
+
+
+def test_line_mask_does_not_fill_large_component_bbox():
+    band, y, cx, _rx, _ry = large_horizontal_component_band()
+    mask = build_line_mask(band, [float(y)], origin_y=0, staff_space=16)
+
+    # Long stroke pixels are still selected.
+    assert mask[y - 2, 0] == 255
+    assert mask[y - 1, band.shape[1] - 1] == 255
+    # The head columns are inside the component bbox but are not opened
+    # stroke pixels, so they must not be painted.
+    assert mask[y - 2, cx] == 0
+    assert mask[y - 1, cx] == 0
+    assert mask[y + 1, cx] == 0
+    # The staff line itself is still removed.
+    assert mask[y, cx] == 255
+
+
+def test_line_mask_keeps_filled_head_intersecting_staff_line():
+    band, y, cx, _rx, _ry = large_horizontal_component_band()
+    mask = build_line_mask(band, [float(y)], origin_y=0, staff_space=16)
+    working = remove_lines_from_band(band, mask)
+
+    assert working[y, cx] == 0  # line ink is removed
+    assert working[y - 2, cx] == 255  # head ink above the line survives
+    assert working[y - 1, cx] == 255
+    assert working[y + 1, cx] == 255  # head ink below the line survives
+    assert np.count_nonzero(working[y - 4:y + 5, cx - 8:cx + 9]) > 30
+
+
+def test_line_mask_keeps_hollow_ring_intersecting_staff_line():
+    band, y, cx, rx, _ry = large_horizontal_component_band(hollow=True)
+    mask = build_line_mask(band, [float(y)], origin_y=0, staff_space=16)
+    working = remove_lines_from_band(band, mask)
+    window = working[y - 4:y + 5, cx - rx - 2:cx + rx + 3]
+
+    assert working[y, cx] == 0  # interior stays open
+    assert working[y - 1, cx - rx + 1] == 255  # left wall above line
+    assert working[y - 1, cx + rx - 1] == 255  # right wall above line
+    assert working[y + 1, cx - rx + 1] == 255  # left wall below line
+    assert np.count_nonzero(window) >= 50
+
+
+def test_line_mask_keeps_short_marks_and_compact_ink():
+    band = np.zeros((80, 300), dtype=np.uint8)
+    band[40, :] = 255  # staff line
+    band[20, 50:60] = 255  # short horizontal mark
+    band[50:70, 200:220] = 255  # unrelated compact block
+
+    mask = build_line_mask(band, [40.0], origin_y=0, staff_space=16)
+
+    assert not np.any(mask[20, 50:60])
+    assert not np.any(mask[50:70, 200:220])
+    assert np.count_nonzero(mask) == band.shape[1]  # only the line row
+
+
+@pytest.mark.parametrize("staff_space", [6, 10, 16, 20])
+def test_line_mask_works_for_multiple_staff_spacings(staff_space):
+    band, y, cx, _rx, _ry = large_horizontal_component_band(staff_space)
+    mask = build_line_mask(
+        band, [float(y)], origin_y=0, staff_space=staff_space
+    )
+
+    assert mask[y, cx] == 255  # line pixel
+    assert mask[y - 1, cx] == 0  # head pixel inside the component bbox
+    assert mask[y - 1, 0] == 255  # long stroke pixel
+    assert mask[y - 2, band.shape[1] - 1] == 255
+
+
+def test_build_line_mask_does_not_mutate_band():
+    band, y, _cx, _rx, _ry = large_horizontal_component_band()
+    before = band.copy()
+
+    build_line_mask(band, [float(y)], origin_y=0, staff_space=16)
+
+    assert np.array_equal(band, before)
+
+
+# ---------------------------------------------------------------------------
 # Stem and beam masks
 # ---------------------------------------------------------------------------
 

@@ -185,9 +185,9 @@ def run(args: argparse.Namespace) -> int:
             f"notes: {len(ground_truth.notes)}"
         )
         print(
-            "No metrics are reported. A human must annotate systems 1 and 2 "
-            "and press 'c' in tools/annotate_noteheads.py to mark the file "
-            "complete."
+            "No metrics are reported. A human must annotate every staff in "
+            "the scoped systems and press 'c' in tools/annotate_noteheads.py "
+            "to mark the file complete."
         )
         print("Ground truth is never generated from detector predictions.")
         return 2

@@ -12,7 +12,14 @@ import pytest
 from src.clef_detector import detect_clefs
 from src.config import DEFAULT_CONFIG
 from src.image_processor import binarize_image, preprocess_image
-from src.models import Measure, Notehead, PageGeometry, StaffGeometry, SystemGeometry
+from src.models import (
+    HorizontalLine,
+    Measure,
+    Notehead,
+    PageGeometry,
+    StaffGeometry,
+    SystemGeometry,
+)
 from src.notehead_detector import (
     NoteheadCandidate,
     NoteheadProposal,
@@ -501,6 +508,167 @@ def test_association_ownership_is_deterministic_and_unique():
     assert first_accepted and second_accepted
     assert candidate.staff_id == 2
     assert candidate.staff_id == 2
+
+
+# ---------------------------------------------------------------------------
+# Fix 6: ledger-aware ownership between two equally close staves
+# ---------------------------------------------------------------------------
+
+def boundary_page(
+    upper_ledgers: list[HorizontalLine] | None = None,
+    lower_ledgers: list[HorizontalLine] | None = None,
+) -> PageGeometry:
+    """The real staff 5/6 gap (u=6) with optional staff-specific ledgers."""
+    upper = StaffGeometry(
+        staff_id=5,
+        system_id=3,
+        position="upper",
+        staff_space=6.0,
+        line_y=[418.5, 424.5, 430.5, 436.5, 442.5],
+        bbox=(33, 418, 683, 442),
+        measures=[Measure(index=1, x_start=33.0, x_end=683.0)],
+        ledger_lines=list(upper_ledgers or []),
+    )
+    lower = StaffGeometry(
+        staff_id=6,
+        system_id=3,
+        position="lower",
+        staff_space=6.0,
+        line_y=[481.5, 487.5, 493.5, 499.5, 505.0],
+        bbox=(33, 481, 683, 505),
+        measures=[Measure(index=1, x_start=33.0, x_end=683.0)],
+        ledger_lines=list(lower_ledgers or []),
+    )
+    return PageGeometry(
+        width=717,
+        height=861,
+        staff_space=6.0,
+        systems=[SystemGeometry(system_id=3, staves=[upper, lower], barline_x=[])],
+    )
+
+
+def test_ownership_prefers_the_staff_whose_ledger_spans_the_head():
+    # The confirmed failure: an empty gap makes both 4u bands eligible, the
+    # lattice errors tie at 1 px, and the old rule chose the lower staff id.
+    page = boundary_page(
+        lower_ledgers=[HorizontalLine(y=463.5, x_start=258, x_end=271,
+                                      is_ledger=True)],
+    )
+    candidate = make_candidate(263.5, 462.5, kind="hollow")
+
+    accepted, rejected = associate_candidates([candidate], page)
+
+    assert len(accepted) == 1 and not rejected
+    assert candidate.staff_id == 6
+    assert candidate.diagnostics["owner_ledger_support"] == 1.0
+
+
+def test_ownership_uses_a_ledger_of_the_upper_staff_symmetrically():
+    page = boundary_page(
+        upper_ledgers=[HorizontalLine(y=463.5, x_start=250, x_end=265,
+                                      is_ledger=True)],
+    )
+    candidate = make_candidate(257.0, 462.5)
+
+    accepted, _rejected = associate_candidates([candidate], page)
+
+    assert len(accepted) == 1
+    assert candidate.staff_id == 5
+
+
+def test_ownership_without_ledger_evidence_keeps_lower_staff_id():
+    # No ledger on either staff: the documented fallback (lattice, then staff
+    # id) must still resolve the tie exactly as before.
+    page = boundary_page()
+    candidate = make_candidate(263.5, 462.5)
+
+    accepted, _rejected = associate_candidates([candidate], page)
+
+    assert len(accepted) == 1
+    assert candidate.staff_id == 5
+    assert candidate.diagnostics["owner_ledger_support"] == 0.0
+
+
+def test_ownership_with_equal_ledger_evidence_keeps_lower_staff_id():
+    page = boundary_page(
+        upper_ledgers=[HorizontalLine(y=463.5, x_start=250, x_end=275,
+                                      is_ledger=True)],
+        lower_ledgers=[HorizontalLine(y=463.5, x_start=250, x_end=275,
+                                      is_ledger=True)],
+    )
+    candidate = make_candidate(263.5, 462.5)
+
+    accepted, _rejected = associate_candidates([candidate], page)
+
+    assert len(accepted) == 1
+    assert candidate.staff_id == 5
+
+
+def test_ownership_keeps_a_chord_top_note_with_the_upper_staff():
+    # Cross-staff chord: the top hollow head is vertically aligned with a head
+    # deeper inside staff 6, so the staff-6 ledger belongs to the chord's lower
+    # notes. Voice assignment must win, keeping the top head on staff 5.
+    page = boundary_page(
+        lower_ledgers=[HorizontalLine(y=463.5, x_start=258, x_end=271,
+                                      is_ledger=True)],
+    )
+    top = make_candidate(263.5, 462.5, kind="hollow")
+    chord_note = make_candidate(263.5, 470.0, kind="hollow")
+
+    accepted, rejected = associate_candidates([top, chord_note], page)
+
+    assert len(accepted) == 2 and not rejected
+    assert top.staff_id == 5
+    assert chord_note.staff_id == 6
+
+
+def test_ledger_does_not_rescue_a_staff_that_fails_the_band_gate():
+    # The staff-5 ledger is near the head, but staff 5 is 77 px away, far
+    # outside its 4u band. Only staff 6 is eligible, so it must own the head.
+    page = boundary_page(
+        upper_ledgers=[HorizontalLine(y=520.0, x_start=250, x_end=275,
+                                      is_ledger=True)],
+    )
+    candidate = make_candidate(263.5, 520.0)
+
+    accepted, _rejected = associate_candidates([candidate], page)
+
+    assert len(accepted) == 1
+    assert candidate.staff_id == 6
+    assert candidate.diagnostics["owner_ledger_support"] == 0.0
+
+
+def test_ledger_does_not_rescue_a_staff_that_fails_the_lattice_gate():
+    from dataclasses import replace
+
+    page = boundary_page(
+        lower_ledgers=[HorizontalLine(y=463.5, x_start=258, x_end=271,
+                                      is_ledger=True)],
+    )
+    # 0.25u off the lattice; a 0.10u tolerance rejects it despite the ledger.
+    strict = replace(DEFAULT_CONFIG, notehead_lattice_tolerance_u=0.10)
+    candidate = make_candidate(263.5, 465.0)
+
+    accepted, rejected = associate_candidates([candidate], page, strict)
+
+    assert not accepted
+    assert [item.reason for item in rejected] == ["lattice"]
+
+
+def test_ownership_keeps_ordinary_heads_inside_a_staff_body():
+    page = boundary_page(
+        lower_ledgers=[HorizontalLine(y=463.5, x_start=258, x_end=271,
+                                      is_ledger=True)],
+    )
+    upper_head = make_candidate(263.5, 436.0)  # inside staff 5
+    lower_head = make_candidate(263.5, 490.0)  # inside staff 6
+
+    accepted, rejected = associate_candidates([upper_head, lower_head], page)
+
+    assert len(accepted) == 2 and not rejected
+    assert upper_head.staff_id == 5
+    assert lower_head.staff_id == 6
+    assert len({id(head) for head in accepted}) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1764,6 +1932,9 @@ def test_narrow_symbol_loop_does_not_use_the_split_fill_cap():
 
 SAMPLE_PATH = PROJECT_ROOT / "samples" / "score.png"
 GROUND_TRUTH_PATH = PROJECT_ROOT / "tests" / "ground_truth" / "score_systems_1_2.json"
+GROUND_TRUTH_3_5_PATH = (
+    PROJECT_ROOT / "tests" / "ground_truth" / "score_systems_3_5.json"
+)
 
 
 @pytest.mark.skipif(not SAMPLE_PATH.exists(), reason="sample score is unavailable")
@@ -1801,6 +1972,42 @@ def test_sample_staff3_gt61_hollow_chord_top_belongs_to_staff_3():
         )
         assert len(lower_matches) == 1
         assert lower_matches[0].notehead_type == "hollow"
+
+
+@pytest.mark.skipif(not SAMPLE_PATH.exists(), reason="sample score is unavailable")
+def test_sample_staff6_ledger_head_belongs_to_staff_6():
+    """The staff 5/6 boundary head sits on a staff-6 ledger line.
+
+    Both 4u bands reach the empty gap and the lattice errors tie, so the old
+    rule gave the head to the lower staff id (staff 5). The staff-6 ledger at
+    y=463.5 spanning x=258-271 is staff-specific evidence that it belongs to
+    staff 6.
+    """
+    preprocessed = preprocess_image(str(SAMPLE_PATH), threshold=200)
+    binary = preprocessed["binary"]
+    page = detect_clefs(binary, detect_staff_geometry(binary))
+    result = detect_noteheads_debug(binary, page)
+
+    notes = json.loads(GROUND_TRUTH_3_5_PATH.read_text(encoding="utf-8"))["notes"]
+    target = next(
+        note
+        for note in notes
+        if abs(note["center_x"] - 263.5) < 0.6
+        and abs(note["center_y"] - 462.5) < 0.6
+    )
+    assert target["staff_id"] == 6
+
+    staff_6 = [item for item in result.noteheads if item.staff_id == 6]
+    staff_5 = [item for item in result.noteheads if item.staff_id == 5]
+    matches = nearby(
+        staff_6, target["center_x"], target["center_y"], tolerance=3.5
+    )
+
+    assert len(matches) == 1
+    assert matches[0].notehead_type == target["notehead_type"]
+    assert not nearby(
+        staff_5, target["center_x"], target["center_y"], tolerance=3.5
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2153,3 +2360,216 @@ def test_rejects_narrow_stem_column_without_notehead():
 
     assert accepted == []
     assert outgoing_reason(rejected) == "fragment"
+# --- Fix 7: template-hollow dot/notch artifacts -------------------------
+
+
+def _notch_band(offset=(10, 10)) -> StaffBand:
+    """An FP window: a stem stroke beside the edge of a neighbouring head.
+
+    The two strokes are separate and trail diagonally, exactly like the
+    template-only hollow guesses at (464, 403) and (218, 727) in the sample.
+    """
+    ink = np.zeros((40, 60), dtype=np.uint8)
+    ox, oy = offset
+    for x, y in (
+        (ox + 6, oy + 1),
+        (ox + 0, oy + 2), (ox + 1, oy + 2), (ox + 5, oy + 2), (ox + 6, oy + 2),
+        (ox + 0, oy + 3), (ox + 1, oy + 3), (ox + 2, oy + 3),
+        (ox + 5, oy + 3), (ox + 6, oy + 3),
+        (ox + 2, oy + 4), (ox + 3, oy + 4),
+    ):
+        ink[y, x] = 255
+    return make_band(ink)
+
+
+def _split_ring_band(offset=(10, 10)) -> StaffBand:
+    """A genuine hollow head whose ring a staff line cut into two arcs.
+
+    This is the GT[127] shape at (349.5, 733.5): two arcs that still outline an
+    oval, so the elongation stays low and the head must survive.
+    """
+    ink = np.zeros((40, 40), dtype=np.uint8)
+    ox, oy = offset
+    for x, y in (
+        (ox + 0, oy + 0), (ox + 1, oy + 0), (ox + 2, oy + 0), (ox + 3, oy + 0),
+        (ox + 4, oy + 0), (ox + 6, oy + 0),
+        (ox + 0, oy + 1), (ox + 1, oy + 1), (ox + 2, oy + 1), (ox + 6, oy + 1),
+        (ox + 0, oy + 2), (ox + 1, oy + 2), (ox + 5, oy + 2), (ox + 6, oy + 2),
+        (ox + 3, oy + 3), (ox + 4, oy + 3), (ox + 5, oy + 3), (ox + 6, oy + 3),
+        (ox + 1, oy + 4), (ox + 2, oy + 4), (ox + 3, oy + 4), (ox + 4, oy + 4),
+        (ox + 5, oy + 4),
+    ):
+        ink[y, x] = 255
+    return make_band(ink)
+
+
+def test_rejects_template_hollow_notch_between_stem_and_head_edge():
+    candidate = make_candidate(13, 12, width=7, height=5, kind="hollow")
+    candidate.diagnostics["staff_space"] = 6.0
+    # The real head whose edge the window clipped, one column to the left.
+    neighbour = make_candidate(9, 14, width=7, height=5, kind="hollow")
+
+    accepted, rejected = filter_candidates(
+        [candidate, neighbour], {1: _notch_band()}
+    )
+
+    assert not any(item is candidate for item in accepted)
+    assert outgoing_reason([item for item in rejected
+                            if item.center_x == 13.0]) == "artifact"
+
+
+def test_rejects_template_hollow_notch_beside_a_filled_head():
+    candidate = make_candidate(43, 12, width=7, height=5, kind="hollow")
+    candidate.diagnostics["staff_space"] = 6.0
+    neighbour = make_candidate(39, 14, width=7, height=5, kind="filled")
+
+    accepted, rejected = filter_candidates(
+        [candidate, neighbour], {1: _notch_band(offset=(40, 10))}
+    )
+
+    assert not any(item is candidate for item in accepted)
+    assert outgoing_reason([item for item in rejected
+                            if item.center_x == 43.0]) == "artifact"
+
+
+def test_keeps_a_split_hollow_ring_cut_by_a_staff_line():
+    """Two arcs that outline an oval are a damaged head, not a dot."""
+    candidate = make_candidate(13, 12, width=7, height=5, kind="hollow")
+    candidate.diagnostics["staff_space"] = 6.0
+
+    accepted, rejected = filter_candidates([candidate], {1: _split_ring_band()})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+def test_keeps_a_genuine_small_hollow_head():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (60, 40), (8, 6), -20, 0, 360, 255, 3)
+    candidate = make_candidate(60, 40, width=17, height=13, kind="hollow")
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+def test_keeps_a_genuine_small_filled_head():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (60, 40), (8, 6), -20, 0, 360, 255, -1)
+    candidate = make_candidate(60, 40, width=17, height=13, kind="filled")
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+def test_keeps_adjacent_noteheads_of_different_pitches():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (55, 40), (9, 6), -20, 0, 360, 255, -1)
+    cv2.ellipse(ink, (73, 40), (9, 6), -20, 0, 360, 255, -1)
+    band = make_band(ink)
+    left = make_candidate(55, 40, width=17, height=12)
+    right = make_candidate(73, 40, width=17, height=12)
+    for candidate in (left, right):
+        candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([left, right], {1: band})
+
+    assert len(accepted) == 2, [item.reason for item in rejected]
+
+
+def test_keeps_hollow_chord_second_at_half_a_space():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (60, 40), (9, 6), -20, 0, 360, 255, 3)
+    cv2.ellipse(ink, (60, 48), (9, 6), -20, 0, 360, 255, 3)
+    band = make_band(ink)
+    upper = make_candidate(60, 40, width=18, height=13, kind="hollow")
+    lower = make_candidate(60, 48, width=18, height=13, kind="hollow")
+    for candidate in (upper, lower):
+        candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([upper, lower], {1: band})
+
+    assert len(accepted) == 2, [item.reason for item in rejected]
+
+
+def test_keeps_a_head_with_an_augmentation_dot():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (60, 40), (9, 6), -20, 0, 360, 255, -1)
+    cv2.circle(ink, (78, 36), 2, 255, -1)
+    candidate = make_candidate(60, 40, width=18, height=13, kind="filled")
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+    assert (accepted[0].center_x, accepted[0].center_y) == (60.0, 40.0)
+
+
+def test_keeps_a_head_with_a_staccato_dot_above_it():
+    u = 16.0
+    ink = np.zeros((90, 180), dtype=np.uint8)
+    cv2.ellipse(ink, (60, 45), (9, 6), -20, 0, 360, 255, -1)
+    cv2.circle(ink, (60, 31), 2, 255, -1)
+    candidate = make_candidate(60, 45, width=18, height=13, kind="filled")
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+def test_keeps_a_template_only_genuine_hollow_head():
+    """A small printed hollow head can be seen by the template alone."""
+    u = 6.0
+    ink = np.zeros((30, 30), dtype=np.uint8)
+    cv2.ellipse(ink, (15, 15), (4, 3), -20, 0, 360, 255, 1)
+    candidate = make_candidate(15, 15, width=8, height=7, kind="hollow")
+    candidate.diagnostics["staff_space"] = u
+
+    accepted, rejected = filter_candidates([candidate], {1: make_band(ink)})
+
+    assert len(accepted) == 1, outgoing_reason(rejected)
+
+
+@pytest.mark.skipif(not SAMPLE_PATH.exists(), reason="sample score is unavailable")
+def test_sample_dot_artifacts_are_not_noteheads():
+    preprocessed = preprocess_image(str(SAMPLE_PATH), threshold=200)
+    binary = preprocessed["binary"]
+    page = detect_clefs(binary, detect_staff_geometry(binary))
+    result = detect_noteheads_debug(binary, page)
+
+    for x, y in ((464.0, 403.0), (218.0, 727.0)):
+        assert not nearby(result.noteheads, x, y, tolerance=3.5)
+        reasons = [
+            item.reason for item in result.rejected
+            if abs(item.center_x - x) <= 3.5 and abs(item.center_y - y) <= 3.5
+        ]
+        assert "artifact" in reasons
+
+    # The gate is narrow. It also fires on (85, 735), a duplicate fused window
+    # on the same wedge ink as two already-duplicated proposals, so it was never
+    # a prediction; the beam-stub false positives (e.g. the systems 1-2 stubs)
+    # and every real head are untouched.
+    fired = [(item.center_x, item.center_y) for item in result.rejected
+             if item.reason == "artifact"]
+    assert sorted(fired) == [(85.0, 735.0), (218.0, 727.0), (464.0, 403.0)]
+
+
+@pytest.mark.skipif(not SAMPLE_PATH.exists(), reason="sample score is unavailable")
+def test_sample_dot_fix_keeps_the_staff6_ledger_head():
+    preprocessed = preprocess_image(str(SAMPLE_PATH), threshold=200)
+    binary = preprocessed["binary"]
+    page = detect_clefs(binary, detect_staff_geometry(binary))
+    result = detect_noteheads_debug(binary, page)
+
+    matches = nearby(result.noteheads, 263.5, 462.5, tolerance=3.5)
+    assert len(matches) == 1
+    assert matches[0].staff_id == 6
+    assert matches[0].notehead_type == "hollow"

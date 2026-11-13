@@ -720,7 +720,7 @@ A clean output set is also written under `output/clean/`: `notehead_clean_page.p
 - [x] Original binary is byte-identical before and after detection (copy-only guarantee).
 - [x] Audit regression tests: padded contour ring, template-margin classification, stem-fragment rejection, containment duplicate suppression, clean style, staff/system selection and clean-set outputs.
 - [x] Step 5 regression tests: stacked-third stem-width fix (fails when reverted to `0.8u`) and containment chord-exemption ordering (fails when the exemption follows the containment rejection).
-- [ ] Real sample: recall and false-positive review per system. — Partly done: systems 1–2 (staff IDs 1–4) are audited against human annotation; systems 3–5 are not annotated, so their recall/FP review is still outstanding at `u = 6 px`.
+- [x] Real sample: recall and false-positive review per system. — Systems 1–2 (staff IDs 1–4, 116 notes) and systems 3–5 (staff IDs 5–10, 171 notes) are audited against human annotation. Systems 3–5 errors are classified in `ERROR_ANALYSIS_SYSTEMS_3_5.md`; beam/stem FPs, staff ownership and dot artifacts remain open.
 
 **Acceptance Criteria:**
 
@@ -1019,6 +1019,55 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 **Evidence:** `output/evaluation/score_systems_1_2_report.txt`, `score_systems_1_2_metrics.json`, `score_systems_1_2_overlay.png`; visual checks `output/evaluation/fix5_drop_st6_209_515.png`, `fix5_drop_st7_352_595.png`, `fix5_drop_st9_zoom.png`, `fix5_drop_st10.png`.
 
 **Test result:** `python -m pytest` → **281 collected, 280 passed, 1 xfailed** (the pre-existing same-`x` 0.5u chord limitation). Phase 04 now has 169 tests: 26 preprocessor + 106 detector + 37 independent evaluation.
+
+### 04.15. Ground-Truth Coverage for Systems 3–5 (annotated 2026-11-13)
+
+**Status: complete.** The human annotation exists; the preparation materials are kept for reference.
+
+- **Annotation:** `tests/ground_truth/score_systems_3_5.json`, `status: complete`, scope `[3, 4, 5]`, 171 notes (158 filled, 13 hollow), staff IDs 5–10. First evaluation: 192 predictions, TP/FP/FN 167/25/4, P 0.870, R 0.977, F1 0.920; 0 type errors.
+- **Materials:** `output/annotation/systems_3_5/` (8× staff crops, `manifest.json`, previews, `HOWTO.txt`, separated `candidates/` labelled NOT GROUND TRUTH). `tools/make_annotation_crops.py` regenerates them.
+- **Error analysis:** `ERROR_ANALYSIS_SYSTEMS_3_5.md`; 22 beam/stem FPs, 2 dot artifacts, 2 ownership halves (one head), 3 line-mask FN (FN-02/03/04).
+- **Next open items:** beam/stem FPs only (dot/notch filtering fixed in 04.18; ownership in 04.17; line-mask in 04.16).
+
+### 04.16. Fix 1 — Pixel-Level Line Mask (2026-11-13)
+
+**Status: complete.** Line-mask overpaint fixed; beam/stem, ownership and dot fixes not started.
+
+- **Root cause:** `build_line_mask()` filled the whole bbox of each selected horizontal opened component. On staff 9 the 651 × 4 component (`x` 33–683, `y` 734–737) carried notehead ink in rows 734/735/737; filling the box erased it, yielding FN-02 `(263,734)` filled, FN-03 `(349.5,733.5)` hollow, FN-04 `(520,733.5)` filled.
+- **Change:** the bbox now only selects the component; `mask[labels == index] = 255` paints the opened stroke pixels only. No dilation, no threshold change, `band` untouched, known-row/ledger repair unchanged.
+- **Tests:** 9 new cases (bbox not filled, filled/hollow heads preserved, short marks untouched, staff spacings 6/10/16/20, immutability). Full suite: **290 collected, 289 passed, 1 xfailed**.
+- **Results (systems 3–5):** 198 predictions, TP/FP/FN **170/28/1**, P 0.859, R 0.994, F1 0.921; filled 158/23/0 (F1 0.932); hollow 12/5/1 (F1 0.800). FN-02/03/04 recovered at 0.50/0.71/0.71 px; remaining FN is the staff 5/6 ownership case.
+- **Results (systems 1–2):** TP/FP/FN **116/4/0**, P 0.967, R 1.000, F1 0.983; filled 110/3/0 (F1 0.987); hollow 6/1/0 (F1 0.923). No match lost.
+- **Regression audit:** +5 FP on restored beam ink — `(651.0, 290.5)`; staff-9 `(80.5, 736.5)`/`(83.5, 739.5)` (one 8×4 wedge); `(157.0, 750.0)`/`(157.5, 756.0)` (one 8×10 beam) — minus one old FP `(159.0, 755.0)`. Net +4 FP, −3 FN; detection F1 0.987→0.983 (1–2), 0.920→0.921 (3–5). All new FPs are beam/slanted-stroke fragments, the open beam/stem category; no type errors, no lost matches.
+- **Evidence:** `output/evaluation/score_systems_{1_2,3_5}_after_line_mask_fix_{report.txt,metrics.json,overlay.png}`, `output/evaluation/errors/systems_{1_2,3_5}_after_line_mask_fix/`, `output/evaluation/line_mask_fix_debug/staff_09_line_mask_before_after.png` and `staff_03_line_mask_before_after.png`.
+- **Remaining:** beam/stem FPs, staff-ownership tie-break, dot artifacts. `tools/analyze_notehead_errors.py` now derives its output directory and overlay titles from `--name`.
+
+### 04.17. Fix 6 — Ledger-Aware Staff Ownership (2026-11-13)
+
+**Status: complete.** Ownership tie-break now uses staff-specific ledger evidence; no other filter changed.
+
+- **Root cause:** for GT[34] `(263.5, 462.5)` (staff 6), both staves pass the band and lattice gates, both lattice errors are 1 px, and the old `(lattice_error, staff_id)` tie-break chose staff 5 — one FP on staff 5, one FN on staff 6. The head sits on staff 6's ledger `y = 463.5, x = 258–271`.
+- **Rule:** gates unchanged; within the `0.20u` distance tie band, a staff with a ledger segment covering the centre x and `|Δy| <= 0.25u` wins; otherwise lattice error, then lower `staff_id`. Chord members (aligned within `0.35u` in x with a deeper head of that staff) skip ledger evidence so cross-staff chords keep their voice assignment (this protects GT[61] from being flipped by the same geometry).
+- **Files:** `src/notehead_detector.py` (`_ledger_support`, `_chord_member_on_staff`, tie-break, `owner_ledger_support` diagnostic), `src/config.py` (`notehead_owner_ledger_tolerance_u = 0.25`), `tests/test_notehead_detector.py` (9 tests).
+- **Tests:** **299 collected, 298 passed, 1 xfailed**.
+- **Results (systems 3–5):** 198 predictions, TP/FP/FN **171/27/0**, P **0.864**, R **1.000**, F1 **0.927**; filled 158/23/0 (F1 0.932); hollow 13/4/0 (F1 0.867); 0 type errors; 1.04 px mean distance.
+- **Results (systems 1–2):** unchanged — **116/4/0**, P 0.967, R 1.000, F1 0.983; filled 110/3/0 (0.987); hollow 6/1/0 (0.923).
+- **Verification:** the only removed FP is `(263.5, 462.5)`; the only new match is GT[34] on staff 6 at 0.00 px. No lost matches, no new FP/FN in either scope.
+- **Remaining:** 27 FP (23 filled, 4 hollow) on beam/stem and dot ink; the two dot/notch FPs are fixed in 04.18 (25 remain).
+
+### 04.18. Fix 7 — Dot / Notch Artifact Gate (2026-11-13)
+
+**Status: complete.** Two template-only hollow windows that straddle a neighbouring glyph are rejected; no other pipeline stage changed.
+
+- **Root cause:** FP-02 `(464, 403)` and FP-22 `(218, 727)` are 7 x 5 px template windows whose centre is background; each holds the stem/flag of one note plus the ring edge of the head beside it, which the hollow template scores as a ring (0.399 / 0.382). They are not dots and not separate glyphs.
+- **Rule:** reject when `channels == ("template",)`, kind `hollow`, the restored window holds more than one ink stroke, and the bbox overlaps another candidate's bbox in a different column (`|dx| >= 0.4u`). Two heads in different columns never overlap boxes, and same-column chord notes are exempt, so the window must straddle a neighbour. Reject reason: `artifact`.
+- **Rejected alternatives:** enclosed-hole and elongation tests both removed genuine heads — GT[127] `(349.5, 733.5)` and the u=12 fixture head are real hollow rings split into arcs by the line mask.
+- **Files:** `src/notehead_detector.py` (`_window_ink_components`, `_window_overlaps_another_head`, one gate), `tests/test_notehead_detector.py` (12 tests). No config change.
+- **Tests:** **311 collected, 310 passed, 1 xfailed**.
+- **Results (systems 3–5):** 196 predictions, TP/FP/FN **171/25/0**, P **0.872**, R **1.000**, F1 **0.932**; filled 158/23/0 (0.932); hollow 13/2/0 (0.929); 0 type errors; 1.04 px mean distance.
+- **Results (systems 1–2):** unchanged — **116/4/0**, P 0.967, R 1.000, F1 0.983; filled 110/3/0 (0.987); hollow 6/1/0 (0.923).
+- **Verification:** removed FP set is exactly the two targets; no lost matches, no new FP/FN; staff-6 ledger head intact; `(85, 735)` was rejected as a duplicate before, now rejected as `artifact` (never a prediction).
+- **Remaining:** 25 FP (23 filled, 2 hollow), all beam/stem ink; beam/stem rejection not started.
 
 ---
 

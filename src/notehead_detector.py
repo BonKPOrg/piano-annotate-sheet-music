@@ -261,6 +261,67 @@ def _body_distance(y: float, staff: StaffGeometry) -> float:
     return min(abs(y - float(staff.top)), abs(y - float(staff.bottom)))
 
 
+# Chord geometry for the ownership guard. A head vertically aligned with
+# another head that sits deeper inside the same staff is one member of a chord
+# (a cross-staff chord when the staves are different). Chord members are
+# annotated by voice, so ledger attachment is not used to move them.
+_OWNER_CHORD_DX_U = 0.35
+_OWNER_CHORD_DY_MIN_U = 0.75
+_OWNER_CHORD_DY_MAX_U = 3.5
+
+
+def _chord_member_on_staff(
+    candidate: NoteheadCandidate,
+    candidates: list[NoteheadCandidate],
+    staff: StaffGeometry,
+) -> bool:
+    """Whether this head shares an x column with a deeper head of ``staff``."""
+    staff_u = float(staff.staff_space)
+    if staff_u <= 0:
+        return False
+    max_dx = _OWNER_CHORD_DX_U * staff_u
+    min_dy = _OWNER_CHORD_DY_MIN_U * staff_u
+    max_dy = _OWNER_CHORD_DY_MAX_U * staff_u
+    own_distance = _body_distance(candidate.center_y, staff)
+    for other in candidates:
+        if other is candidate:
+            continue
+        if abs(other.center_x - candidate.center_x) > max_dx:
+            continue
+        gap = abs(other.center_y - candidate.center_y)
+        if gap < min_dy or gap > max_dy:
+            continue
+        if _body_distance(other.center_y, staff) < own_distance:
+            return True
+    return False
+
+
+def _ledger_support(
+    x: float,
+    y: float,
+    staff: StaffGeometry,
+    config: DetectionConfig = DEFAULT_CONFIG,
+) -> bool:
+    """Whether a detected ledger segment of ``staff`` spans this centre.
+
+    Ledger evidence is deliberately strict: the segment must both cover the
+    head's x position and sit within ``notehead_owner_ledger_tolerance_u`` of
+    its centre. This is staff-specific ink, unlike the page-wide band distance,
+    so it can separate a head drawn on another staff's ledger from an empty gap
+    where both bands are equally close.
+    """
+    staff_u = float(staff.staff_space)
+    if staff_u <= 0:
+        return False
+    tolerance = config.notehead_owner_ledger_tolerance_u * staff_u
+    for line in staff.ledger_lines:
+        if abs(float(line.y) - y) > tolerance:
+            continue
+        if float(line.x_start) <= x <= float(line.x_end):
+            return True
+    return False
+
+
 def _band_influence_bbox(
     staff: StaffGeometry, band: StaffBand
 ) -> tuple[int, int, int, int]:
@@ -1332,6 +1393,56 @@ def _component_shape(
     return int(width), int(height), int(area)
 
 
+def _window_ink_components(
+    band: StaffBand,
+    bbox: tuple[int, int, int, int],
+) -> int:
+    """Number of separate ink strokes inside the candidate window.
+
+    A notehead is one connected glyph. A window that lands on the notch
+    between two strokes (a stem and the edge of a neighbouring head) contains
+    several, which is context the single template score cannot see.
+    """
+    clipped = _clip_bbox(bbox, band.restored.shape, band.origin)
+    if clipped is None:
+        return 0
+    left, top, right, bottom = clipped
+    window = (band.restored[top:bottom + 1, left:right + 1] > 0).astype(np.uint8)
+    count, _labels = cv2.connectedComponents(window, connectivity=8)
+    return int(count) - 1
+
+
+def _window_overlaps_another_head(
+    candidate: NoteheadCandidate,
+    candidates: list[NoteheadCandidate],
+    staff_space: float,
+) -> bool:
+    """Whether this window overlaps another candidate's box.
+
+    Windows in different columns belong to different glyphs, and two heads in
+    different columns never overlap: they are at least a head apart. An
+    overlapping box therefore means the window was placed partly on a
+    neighbouring glyph. Same-column chord notes (dx < 0.4u) are excluded here
+    because they legitimately overlap.
+    """
+    if staff_space <= 0:
+        return False
+    min_dx = 0.4 * staff_space
+    left, top, right, bottom = candidate.bbox
+    for other in candidates:
+        if other is candidate:
+            continue
+        if abs(other.center_x - candidate.center_x) < min_dx:
+            continue
+        o_left, o_top, o_right, o_bottom = other.bbox
+        if min(right, o_right) < max(left, o_left):
+            continue
+        if min(bottom, o_bottom) < max(top, o_top):
+            continue
+        return True
+    return False
+
+
 def _middle_run_u(
     band: StaffBand,
     bbox: tuple[int, int, int, int],
@@ -1509,6 +1620,26 @@ def filter_candidates(
             and orientation_sin > config.notehead_max_orientation_sin
         ):
             rejected.append(_reject(candidate, "orientation"))
+            continue
+        # A template window can settle on the notch between a stem and the
+        # edge of an adjacent head, where the combined shape scores like a
+        # small hollow ring. Two pieces of context separate that notch from a
+        # real hollow head whose ring a staff line has cut into arcs:
+        #   * the window holds separate strokes, so it is not one glyph; and
+        #   * the window's box overlaps another candidate in a different
+        #     column, so it was placed partly on that glyph.
+        # Two heads in different columns never overlap (they are at least a
+        # head apart), and same-column chord notes are exempt, so this only
+        # fires on windows straddling a neighbouring glyph. Only template-only
+        # hollow guesses need the check; component and contour evidence already
+        # describe one measured glyph.
+        if (
+            candidate.channels == ("template",)
+            and candidate.kind == "hollow"
+            and _window_ink_components(band, candidate.bbox) > 1
+            and _window_overlaps_another_head(candidate, candidates, staff_space)
+        ):
+            rejected.append(_reject(candidate, "artifact"))
             continue
         if (
             candidate.channels == ("template",)
@@ -1731,8 +1862,12 @@ def associate_candidates(
 ) -> tuple[list[NoteheadCandidate], list[RejectedCandidate]]:
     """Assign every physical head to exactly one staff.
 
-    Both the band gate and the line/space lattice gate are hard. Ownership is
-    deterministic on ``(d_body, lattice_error, staff_id)``.
+    Both the band gate and the line/space lattice gate are hard. When two
+    eligible staves are equally close (within ``notehead_owner_tie_u``), a
+    detected ledger segment that spans the candidate centre decides ownership;
+    otherwise the existing ``(lattice_error, staff_id)`` order applies. The
+    full order is deterministic and staff-specific ledger evidence never
+    overrides the band or lattice gates.
     """
     u = float(page.staff_space)
     staves = list(page.iter_staves())
@@ -1769,8 +1904,25 @@ def associate_candidates(
                 for option in options
                 if option[0] <= nearest_distance + tie_tolerance
             ]
+            # A head drawn on a ledger line belongs to the staff that owns that
+            # ledger, even when the empty gap between two staves makes the
+            # other band just as close. Only tied (equally close) staves are
+            # compared, so a merely nearby ledger can never pull a head across
+            # a staff it is clearly outside of. A member of a chord keeps the
+            # historical rule: cross-staff chords are annotated by voice, and
+            # in that shape the ledger ink often belongs to the lower chord
+            # notes rather than to the upper one.
+            supported = [
+                option
+                for option in tied
+                if _ledger_support(candidate.center_x, candidate.center_y,
+                                   option[2], config)
+                and not _chord_member_on_staff(candidate, candidates,
+                                               option[2])
+            ]
             best_distance, best_lattice, best_staff = min(
-                tied, key=lambda option: (option[1], option[2].staff_id)
+                supported or tied,
+                key=lambda option: (option[1], option[2].staff_id),
             )
 
         if best_staff is None:
@@ -1789,6 +1941,11 @@ def associate_candidates(
         candidate.staff_id = best_staff.staff_id
         candidate.diagnostics["lattice_error"] = best_lattice
         candidate.diagnostics["band_distance"] = best_distance
+        candidate.diagnostics["owner_ledger_support"] = float(
+            _ledger_support(
+                candidate.center_x, candidate.center_y, best_staff, config
+            )
+        )
 
         candidate.measure_index = None
         if best_staff.measures:

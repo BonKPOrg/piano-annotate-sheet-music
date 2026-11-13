@@ -198,8 +198,14 @@ class DetectionConfig:
     notehead_max_band_distance_u: float = 4.0
     # Between two staves, a box-centre distance difference smaller than this is
     # within pixel quantisation, not evidence of ownership. Both candidates are
-    # kept and resolved by lattice alignment, then by staff id.
+    # kept and resolved by staff-specific ledger evidence, then by lattice
+    # alignment, then by staff id.
     notehead_owner_tie_u: float = 0.20
+    # Vertical tolerance for a detected ledger segment to be treated as
+    # supporting a head centre. A head drawn on a ledger has its centre within
+    # a quarter space (0.25u) of it; anything farther is ink that merely sits
+    # nearby (a beam, or another head's ledger).
+    notehead_owner_ledger_tolerance_u: float = 0.25
     notehead_clef_zone_u: float = 5.0
 
     # --- Pitch identification (Phase 05) ------------------------------

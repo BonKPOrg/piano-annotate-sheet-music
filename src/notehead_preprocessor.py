@@ -187,6 +187,11 @@ def build_line_mask(
     a faint line gap is bridged without erasing the noteheads that share the
     row. Ledger lines are optional heuristic support: they sharpen the mask
     but are never a mandatory filter.
+
+    The component bounding box is used only to decide whether an opened
+    stroke is long and thin enough to suppress. The mask itself receives the
+    component's actual pixels, never the full bbox: a four-row component may
+    contain short notehead runs that merely sit between its real stroke rows.
     """
     if band.size == 0:
         raise ValueError("band is empty")
@@ -200,7 +205,7 @@ def build_line_mask(
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_width, 1))
     opened = cv2.morphologyEx(band, cv2.MORPH_OPEN, kernel)
 
-    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+    count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
         opened, connectivity=8
     )
     min_width = max(3, int(round(config.notehead_line_min_width_u * u)))
@@ -211,7 +216,11 @@ def build_line_mask(
         x, y, w, h, _area = stats[index]
         if w < min_width or h > max_thickness:
             continue
-        mask[y:y + h, x:x + w] = 255
+        # Select by the component's bbox, but paint only the pixels that
+        # survived the horizontal opening. Painting the bbox also erases
+        # short notehead runs in the component's empty rows (the staff-9
+        # 651x4 regression).
+        mask[labels == index] = 255
 
     # Known staff rows: include only rows that are genuinely covered in ink,
     # so a blank row is never erased just because a line was expected there.
