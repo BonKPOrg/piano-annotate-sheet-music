@@ -1,7 +1,7 @@
 # PROJECT_CONTEXT.md
 
 > **Purpose:** Primary handoff document for new AI coding sessions.
-> **Last verified:** 2026-11-14, against the actual source files and a live pytest run (676 collected: 675 passed, 1 xfailed known limitation).
+> **Last verified:** 2026-11-14, against the actual source files, a live pytest run (676 collected: 675 passed, 1 xfailed known limitation), and a fresh dependency-only virtual environment.
 > **Read this file first, then `to-do.md`, then the source code.**
 
 ## Quick Facts
@@ -9,10 +9,11 @@
 | Item | Verified value |
 | --- | --- |
 | Project name | `piano-note-detector` (working directory: `annotate_sheet_music`) |
-| Current phase | Phase 10 quality assurance and optimization complete: audit, edge-case regressions, measured profiling and a single-pass annotation optimization. Phase 11 has **not** been started. Pitch accuracy remains **pending human review** (0/58 validation entries reviewed). Real-image notehead metrics measured on systems 1–2 (P 0.967 / R 1.000 / F1 0.983 after Fix 7) |
+| Current phase | Phase 11 documentation and finalization complete: README, direct-dependency pins, clean-environment verification and synchronized handoff docs. No Phase 12 is defined or started. Pitch accuracy remains **pending human review** (0/58 validation entries reviewed). Real-image notehead metrics measured on systems 1–2 (P 0.967 / R 1.000 / F1 0.983 after Fix 7) |
 | Public API | `src.annotate_sheet_music(image_path, output_path=None, config=None, *, debug=False, font_path=None, leader_lines=None, overwrite=False) -> PipelineResult` |
 | CLI | `python main.py samples/score.png --output output` (optional `--debug`, `--overwrite`, `--font`, `--leader-lines`, `--threshold`, `--otsu`) |
-| Test suite | 676 collected: 675 passed, 1 xfailed known limitation (`pytest 9.2.0`); 22 Phase 09 tests + 16 Phase 10 edge-case tests |
+| Test suite | 676 collected: 675 passed, 1 xfailed known limitation (`pytest 9.2.0`); verified in both the working environment (46.44 s) and a fresh requirements-only environment (69.28 s); 22 Phase 09 tests + 16 Phase 10 edge-case tests |
+| Dependencies | `requirements.txt` pins the five direct packages: `opencv-python==5.0.0.93`, `numpy==2.5.4`, `matplotlib==3.11.2`, `Pillow==13.0.0`, `pytest==9.2.0`; transitive packages are resolved by pip |
 | Sample input | `samples/score.png`, 717 × 861 BGR PNG |
 | Staff spacing `u` | 6 px (measured on the sample) |
 | Page structure | 5 systems, 10 staves, 50 staff lines, 24 measures |
@@ -25,8 +26,8 @@
 | JSON export on the sample | `output/notes.json` (~809 KB, schema version 1): 5 systems, 10 staves, 24 measures, 316 note records, 309 identified / 7 unresolved, 294 filled / 22 hollow, accidental and annotation summaries; 25 exporter tests; serialization is **not** an accuracy measurement |
 | Integrated output on the sample | `python main.py samples/score.png --output output --overwrite` writes `output/annotated_score.png` and `output/notes.json`; the returned result contains 5 systems, 10 staves, 316 noteheads, 309 identified, 7 unresolved, 26 accidental candidates and 309 labels. Phase 10 final CLI: 6.05 s versus 22.03 s baseline in single-run wall-clock timing, with byte-identical artifacts; resumed three-run medians were 22.108 s → 5.424 s |
 | Evaluation | Noteheads: independent one-to-one evaluator + annotation tools; `score_systems_1_2.json` is a human-completed 116-note set with metrics in §5.27–§5.29. Pitches: `pitch_validation.json` is pending human review; `tools/evaluate_pitches.py` refuses pending files. Accidentals: fixture tests only. Annotation: placement tests only; no human readability score. Export: structural/round-trip tests only; no musical accuracy claim. |
-| Repository | Git repository; Phase 09 is committed as `5008107`; the working tree contains the uncommitted Phase 10 source/tests/docs changes |
-| README | Does **not** exist |
+| Repository | Git repository; Phase 10 is committed as `2b28e70`; the working tree contains the uncommitted Phase 11 README, dependency and documentation changes |
+| README | `README.md` exists and documents overview, features, Mermaid pipeline, installation, CLI/API, outputs, dependencies, tests and limitations |
 
 ---
 
@@ -65,15 +66,17 @@ Reading piano sheet music requires mapping each notehead's vertical position to 
 | Component | Version (verified in `.venv`) |
 | --- | --- |
 | Python | 3.12.7 |
-| OpenCV | 5.0.0 (`opencv-python`) |
+| OpenCV | 5.0.0 (`opencv-python==5.0.0.93`) |
 | NumPy | 2.5.4 |
 | Matplotlib | 3.11.2 |
 | Pillow | 13.0.0 (declared in `requirements.txt` for Phase 07 text rendering) |
 | pytest | 9.2.0 |
 
+All five direct dependencies are pinned in `requirements.txt`; see §5.43.
+
 ### 1.6. Development Approach
 
-Traditional Computer Vision only. No machine learning. Morphology, connected components, column/row projections, template matching (planned for later phases), and geometric reasoning. All geometric thresholds are expressed in multiples of the staff space `u`.
+Traditional Computer Vision only. No machine learning. Morphology, connected components, column/row projections, template matching, and geometric reasoning. All geometric thresholds are expressed in multiples of the staff space `u`.
 
 ---
 
@@ -114,9 +117,10 @@ Traditional Computer Vision only. No machine learning. Morphology, connected com
 
 ```
 annotate_sheet_music/
+├── README.md                       # beginner-friendly overview and usage
 ├── main.py                         # Phase 09 CLI → annotate_sheet_music()
 ├── pytest.ini                      # pytest config
-├── requirements.txt                # unpinned dependencies
+├── requirements.txt                # five pinned direct dependencies
 ├── to-do.md                        # roadmap and progress tracker
 ├── PROJECT_CONTEXT.md              # this document
 ├── samples/
@@ -208,7 +212,7 @@ annotate_sheet_music/
         └── pitch_validation.json   # 58 predictions; expected pitches blank
 ```
 
-Still not present: `README.md` and `tests/conftest.py`. The public pipeline is `src/pipeline.py`. Phase 10 is complete; Phase 11 has not been started.
+Still not present: `tests/conftest.py`. The public pipeline is `src/pipeline.py`. Phase 11 is complete; no Phase 12 is defined or started.
 
 ### 3.2. `src/image_processor.py` — Phase 01
 
@@ -711,7 +715,7 @@ Last verified 2026-11-14. **Actual pytest result: 676 collected, 675 passed, 1 x
 
 | Phase | Feature | Status | Implementation details | Remaining issues |
 | --- | --- | --- | --- | --- |
-| 00 | Environment and structure | Partial | Python 3.12.7 venv; `src/`, `tests/`, `samples/`, `output/`, `src/templates/`, `tools/`; deps installed; `requirements.txt` (Pillow declared); `.gitignore`; Git repository, uncommitted Phase 10 changes | Module skeleton incomplete; versions unpinned; no README |
+| 00 | Environment and structure | Done | Python 3.12.7 venv; `src/`, `tests/`, `samples/`, `output/`, `src/templates/`, `tools/`; five direct dependencies pinned; `.gitignore`; Git repository | `tests/conftest.py` is not required by the current suite |
 | 01 | Image loading | Done | `load_image()` with BGR output and `FileNotFoundError` | No unit test |
 | 01 | Grayscale conversion | Done | `to_grayscale()` | No unit test |
 | 01 | Binarization | Done | Fixed inverse threshold 200 by default; Otsu optional | Otsu loses 18/50 lines on the sample; no unit tests for values/dimensions |
@@ -758,9 +762,9 @@ Last verified 2026-11-14. **Actual pytest result: 676 collected, 675 passed, 1 x
 | 07 | Annotation tests | Done | 56 tests: basic rendering, grayscale/BGR/BGRA, accidentals/no double application, all image edges, adjacent/same-x/dense collisions, determinism, unresolved/empty/invalid inputs, missing geometry, bad fonts, file output and real-sample contract | Synthetic labels plus one real-sample contract smoke check; not a real-image readability measurement |
 | 08 | JSON export | Done | `exporter.py`: schema version 1, metadata/summary/systems/staves/notes/accidentals, one record per notehead, explicit vs effective accidentals, unresolved notes preserved, atomic UTF-8 writer, deterministic ordering, NumPy-safe validation, model `to_dict()` reuse; called by the pipeline | No timestamp field; no musical accuracy claim from serialization |
 | 08 | Exporter tests | Done | 25 tests: minimal/multi-system/multi-measure, filled/hollow, identified/unresolved, sharp/flat/natural, explicit vs effective, annotation statuses, coordinates, empties, Unicode, strict JSON, determinism, directories, invalid input, write failure, NumPy, one-record-per-head and model compatibility | Synthetic models plus one real-sample contract smoke check; no accuracy measurement |
-| 09 | Main integration | Done | `src/pipeline.py` public `annotate_sheet_music()` + `PipelineResult`; Phase 01→08 order; annotated image and JSON; optional debug, config, font and leader lines; `main.py` argparse CLI with clear errors; 22 tests | No pitch/accidental accuracy claim; no README yet |
+| 09 | Main integration | Done | `src/pipeline.py` public `annotate_sheet_music()` + `PipelineResult`; Phase 01→08 order; annotated image and JSON; optional debug, config, font and leader lines; `main.py` argparse CLI with clear errors; 22 tests | No pitch/accidental accuracy claim |
 | 10 | QA and optimization | Done | 16 edge-case tests; full suite 675 passed / 1 xfailed; audit and fixes documented; CLI 22.03 s → 6.05 s with byte-identical artifacts | Pitch/accidental accuracy remains pending human ground truth |
-| 11 | Documentation | Not started | `PROJECT_CONTEXT.md` exists | No `README.md` |
+| 11 | Documentation & finalization | Done | `README.md`, synchronized `PROJECT_CONTEXT.md`/`to-do.md`/`PHASE11_REPORT.md`, five direct dependency pins, clean-environment install and verification | Musical-accuracy validation remains pending human review |
 
 ---
 
@@ -1388,6 +1392,18 @@ annotate_sheet_music(
 
 **Resume performance verification (2026-11-14):** three fresh CLI runs of the committed Phase 09 tree in `output/phase10_head` and three of the current tree produced medians of **22.108 s → 5.424 s** (**75.5%**). A separate instrumented stage run produced a stage sum of **20.003 s → 4.481 s** (**77.6%**) and annotation planning/rendering of **18.818 s → 3.250 s** (**82.7%**). All six PNG/JSON pairs matched the same SHA-256 values above. The method was one process per run, wall-clock timing around `python main.py samples/score.png --output <dir> --overwrite`; the stage run wrapped each pipeline function with `perf_counter`. The final tree was also re-validated with debug mode (16 non-empty artifacts), missing/corrupt inputs (exit 1, no traceback) and a JSON reload (316 unique records, 309 identified, 7 unresolved with null pitch/MIDI/annotation). The xfail remains the strict same-`x` `0.5u` chord-second limitation.
 
+### 5.43. Phase 11 completion: documentation and finalization (2026-11-14)
+
+**Scope:** Phase 11 only. No recognition algorithm, threshold, ground-truth file or test expectation was changed. No Phase 12 was started. The only implementation change is the dependency pin set in `requirements.txt`.
+
+**Documentation:** created `README.md` with the actual pipeline, module responsibilities, Mermaid flow, supported input characteristics, installation for PowerShell and Linux/macOS, the complete CLI flag set, the real `annotate_sheet_music()` signature, a tested API example, output/schema documentation, debug artifacts, dependency strategy and limitations. Updated `PROJECT_CONTEXT.md` and `to-do.md`; created `PHASE11_REPORT.md`.
+
+**Dependencies:** audited actual imports and pinned only the five direct packages: `opencv-python==5.0.0.93`, `numpy==2.5.4`, `matplotlib==3.11.2`, `Pillow==13.0.0` and `pytest==9.2.0`. Matplotlib is both the DejaVu Sans font source and the interactive annotation tool dependency. Transitive packages are intentionally not pinned.
+
+**Clean environment:** created `output/phase11_clean_venv` with Python 3.12.7, installed only `requirements.txt`, and ran `pip check` (no broken requirements). All imported packages resolved from that environment's `site-packages`. The full suite passed **676 collected / 675 passed / 1 xfailed** in 69.28 s. The CLI exited 0 and wrote a readable 717 × 861 RGB PNG (81,053 bytes) and 809,120-byte JSON (schema version 1). Both SHA-256 values match the Phase 10 baseline exactly: `dd554a97…b0b05` and `24a5526d…3ecf059`. The input sample hash remained `8a1b2f1e…0b1e82c`.
+
+**Structural validation:** 5 systems, 10 staves, 24 measures, 316 unique note records, 294 filled / 22 hollow, 309 identified / 7 unresolved, 26 accidental candidates and 309 labels. All seven unresolved records have null pitch, MIDI and annotation. The README API example ran successfully, and a clean-environment debug run wrote all 16 expected non-empty artifacts.
+
 ---
 
 ## 6. Configuration and Constants
@@ -1757,9 +1773,10 @@ The single `xfail(strict=True)` is the known limitation where two same-`x` heads
 
 These were confirmed from the files or from live execution.
 
-- `README.md` does not exist.
-- The project is a Git repository with a `.gitignore`. Phase 09 is committed as `5008107`; the working tree is **dirty** with the Phase 10 source/test/report/doc changes. No commit was created in Phase 10.
-- `requirements.txt` is unpinned; Pillow is now declared for Phase 07 rendering.
+- `README.md` exists and is synchronized with the current CLI, API, outputs and limitations.
+- The project is a Git repository with a `.gitignore`. Phase 10 is committed as `2b28e70`; the working tree contains the uncommitted Phase 11 README, dependency pins and documentation changes. No Phase 11 commit was created.
+- `requirements.txt` pins the five direct dependencies and includes both Pillow and pytest; transitive packages are not pinned.
+- A fresh requirements-only environment was verified with the full suite, the CLI, the Python API and all 16 debug artifacts.
 - `DetectionConfig.threshold` and `DetectionConfig.use_otsu` are consumed by `annotate_sheet_music()` when it calls `preprocess_image`; direct module demos still use their own defaults.
 - `tests/conftest.py` does not exist, despite being listed in the plan.
 - `annotate_sheet_music()` exists in `src/pipeline.py`; Phases 06–08 are now called by it and by `main.py`.
@@ -1874,7 +1891,7 @@ Key signatures, time signatures (not interpreted), chords as harmonic units, rhy
 
 ### 10.1. Next Incomplete Phase
 
-**Phase 11 — Documentation & Finalization** is the next incomplete phase and has **not** been started. Phase 10 is complete: audit, 16 edge-case regressions, debug-path overwrite fix and single-pass annotation optimization are documented in §5.42 and `PHASE10_REPORT.md`; `src.pipeline.annotate_sheet_music()` and `main.py` still run Phases 01–08 in one call. Phase 05 pitch identification remains pending human validation. Real-image notehead accuracy is measured on the annotated systems (see 5.27–5.31); real-image pitch and accidental accuracy remain unmeasured. See `to-do.md` §04.8–§04.18, §05.5–§05.7, §06.6, §07, §08, §09 and §10. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
+**Phase 11 is complete**; no Phase 12 is defined or started. The README, dependency pins, clean-environment verification and reporting are documented in §5.43 and `PHASE11_REPORT.md`. `src.pipeline.annotate_sheet_music()` and `main.py` run Phases 01–08 in one call. The remaining work is musical validation, not a new feature phase: Phase 05 pitch identification remains pending human review (0/58), and real-image accidental accuracy remains unmeasured. Real-image notehead accuracy is measured on the annotated systems (see 5.27–5.31). See `to-do.md` §04.8–§04.18, §05.5–§05.7, §06.6, §07, §08, §09 and §11. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
 
 ### 10.2. Objective
 
@@ -1962,51 +1979,26 @@ Official approach: **Hybrid Detection** — three complementary channels, fused 
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Note: `requirements.txt` does not declare Pillow; it is currently present only because Matplotlib depends on it.
+`requirements.txt` pins `Pillow` directly, includes `pytest`, and pins the other direct dependencies; see §5.43. There is no separate development requirements file.
 
-### 11.4. Run the Full Demo (Phases 01–05)
-
-```powershell
-.venv\Scripts\python.exe main.py
-```
-
-This prints the page/staff/clef/notehead/pitch report, writes `output/binary.png`, the debug overlays (including `output/debug/pitches.png`) and the clean notehead set, then opens a Matplotlib window; close it to exit. Headless:
+### 11.4. Run the End-to-End CLI (Phases 01–08)
 
 ```powershell
-$env:MPLBACKEND = "Agg"; .venv\Scripts\python.exe main.py
+.venv\Scripts\python.exe main.py samples/score.png --output output --overwrite
 ```
 
-Verified output (abridged):
+This writes `output\annotated_score.png` and `output\notes.json`; it does not open a GUI. Add `--debug` to write the 16 inspection artifacts under `output\debug`. Verified output (abridged):
 
 ```
-Page: 717x861 px, staff spacing u=6.00 px
-Systems: 5, staves: 10, staff lines: 50
-
-Staff 1 (system 1, upper)
-  line y: 112.5, 118.5, 124.5, 130.5, 136.5
-  clef: treble
-  source: template
-  conflict: no
-  confidence: 0.412
-...
-Clefs: 5 treble, 5 bass, 0 prior, 0 unresolved, 0 conflicts
-Noteheads: 316 (294 filled, 22 hollow)
-  sources: contour=2, fused=293, template=21
-  rejected: artifact=3, beam=16, beam_fragment=161, duplicate=28, fill=38, fragment=25, numeral=3, orientation=13
-Pitches: 316 candidates -> 309 identified, 7 unresolved, 0 unsupported clef, 0 invalid geometry
-  clefs: bass=162, treble=147
-  letters: A=37, B=11, C=79, D=47, E=48, F=18, G=69
-  octaves: 2..6, MIDI: 41..88, 90 ledger-line notes, mean localisation confidence 0.646
-Staff overlay: output\debug\staff_geometry.png
-Clef overlay: output\debug\clefs.png
-Pitch overlay: output\debug\pitches.png
-Pitch report (JSON): output\debug\pitches.json
-Pitch report (text): output\debug\pitches_report.txt
-Notehead debug images: 7 written
-Clean notehead images: 16 written
+Input: samples\score.png
+Page: 5 systems, 10 staves, 316 noteheads
+Pitches: 309 identified, 7 unresolved
+Accidentals: 26 glyph candidates, 309 labels placed
+Annotated image: output\annotated_score.png
+JSON: output\notes.json
 ```
 
-The pitch block maps existing detections; it is not a pitch-accuracy measurement. `unresolved` rows carry no pitch, and the overlay marks them with an orange `?`.
+This is a structural result, not a pitch-accuracy measurement. Seven unresolved results receive no pitch or label.
 
 ### 11.5. Run the Phase 02 Demo
 
@@ -2163,7 +2155,7 @@ The result exposes `page`, `noteheads`, `pitch_results`, `accidental_results`, `
 1. **Read `PROJECT_CONTEXT.md` first.**
 2. **Read `to-do.md`** to understand the current phase and remaining work.
 3. **Inspect the actual source files** before changing anything. This document describes the verified state, but code is authoritative.
-4. **Never assume documented behaviour exists** without checking the implementation. In particular, `annotate_sheet_music()` lives in `src/pipeline.py`; Phase 10 is complete and Phase 11 has not been started.
+4. **Never assume documented behaviour exists** without checking the implementation. In particular, `annotate_sheet_music()` lives in `src/pipeline.py`; Phase 11 is complete and no Phase 12 is defined or started.
 5. **Do not rewrite working code unnecessarily.** Phases 01–06 pass their tests.
 6. **Preserve the existing architecture** unless there is a justified reason: `config.py`, `models.py`, `image_processor.py`, `staff_detector.py`, `clef_detector.py`, and one test module per stage.
 7. **Explain complex computer vision algorithms before implementing them** (kernel sizes, coordinate conventions, failure modes).
@@ -2188,10 +2180,10 @@ Additional reminders:
 **Verified against the live project:**
 
 - All source files and their contents (Sections 3, 5, 6), including `src/clef_detector.py`, `tools/generate_clef_templates.py` and the shipped templates.
-- `pytest` collection and result: **676 collected, 675 passed, 1 xfailed** (after the Phase 10 edge-case tests).
-- Python and dependency versions.
-- Sample and output image dimensions.
-- Absence of `README.md` and `tests/conftest.py`; `.gitignore` and Git metadata are present. The working tree is dirty with uncommitted Phase 10 changes.
+- `pytest` collection and result: **676 collected, 675 passed, 1 xfailed** in the working environment and in the fresh requirements-only environment.
+- Python and pinned dependency versions; `requirements.txt` contains five exact direct pins.
+- Sample and output image dimensions, artifact sizes and SHA-256 values.
+- Presence of `README.md`; absence of `tests/conftest.py`; `.gitignore` and Git metadata are present. The working tree contains uncommitted Phase 11 documentation/dependency changes.
 - Live Phase 09 CLI run on `samples/score.png`: 5 systems, 10 staves, 316 noteheads (294 filled, 22 hollow), 309 identified pitches / 7 unresolved, 26 accidental glyph candidates and 309 labels; wrote `output/annotated_score.png` and `output/notes.json`.
 - Live Phase 09 debug run on a synthetic fixture produced every debug artifact listed in §5.41 and a page-only export retained null pitch/annotation summaries.
 - The pipeline comparison test runs Phases 01–08 separately and asserts identical page, notehead, sounding-pitch, accidental and placement output objects.

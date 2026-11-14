@@ -5,8 +5,8 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phases 01–10 implemented and tested. `src.annotate_sheet_music()` and the `main.py` CLI run Phases 01–08 in one call, writing `annotated_score.png` and `notes.json`; Phase 11 has **not** been started. Real-image notehead metrics are measured on systems 1–2 (detection P 0.967 / R 1.000 / F1 0.983 after Fix 7); Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; Phase 07 renders note labels on the real sample (309 labels, no final label-label overlap); Phase 08 exports a stable UTF-8 JSON document (`output/notes.json`). Phase 10 audited correctness, added 16 edge-case tests and reduced real CLI time from 22.03 s to 6.05 s with byte-identical artifacts. Real pitch and accidental accuracy are still not claimed.
-> **Last revised:** 2026-11-14 — Phase 10 (QA and optimization): full suite **676 collected, 675 passed, 1 xfailed** (known same-`x` 0.5u chord limitation); debug input-overwrite fix; single-pass `plan_and_annotate()`; measured 73.1% stage-time and 77.5% median end-to-end improvement (resumed recheck: 77.6% stage, 75.5% median); byte-identical PNG/JSON; no musical accuracy claim.
+> **Current Status:** Phases 01–11 implemented, tested and documented. `src.annotate_sheet_music()` and the `main.py` CLI run Phases 01–08 in one call, writing `annotated_score.png` and `notes.json`. Phase 11 added `README.md`, pinned the five direct dependencies and verified installation, tests, CLI and artifacts in a fresh requirements-only environment. Real-image notehead metrics are measured on systems 1–2 and 3–5; Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; Phase 07 renders note labels on the real sample (309 labels); Phase 08 exports a stable UTF-8 JSON document. Real pitch and accidental accuracy are still not claimed.
+> **Last revised:** 2026-11-14 — Phase 11 (documentation and finalization): README and Mermaid architecture; dependency pins (`opencv-python==5.0.0.93`, `numpy==2.5.4`, `matplotlib==3.11.2`, `Pillow==13.0.0`, `pytest==9.2.0`); clean-environment install with no broken requirements; full suite **676 collected, 675 passed, 1 xfailed**; CLI PNG/JSON byte-identical to baseline; input unchanged; 16 debug artifacts; no musical accuracy claim.
 
 ---
 
@@ -237,7 +237,7 @@ Use a diatonic index instead of ad-hoc letter tables:
 - [x] Install Matplotlib.
 - [x] Install Pillow. *(present transitively via Matplotlib — add explicitly)*
 - [x] Install pytest.
-- [ ] Pin versions in `requirements.txt` (`pytest` added, version pins still missing).
+- [x] Pin versions in `requirements.txt` (`pytest` and `Pillow` included; five direct packages pinned).
 
 **Acceptance Criteria:**
 
@@ -1471,7 +1471,7 @@ Example:
 
 **Verified result:** `tests/test_pipeline.py` adds **22 tests**; full suite **660 collected, 659 passed, 1 xfailed** (67.86 s). Real sample: 5 systems, 10 staves, 316 noteheads, 309 identified / 7 unresolved, 26 accidental candidates, 309 labels; `output/annotated_score.png` and `output/notes.json` written. JSON reloads with 316 notes, 309 identified and 7 unresolved. This proves integration only; pitch/accidental accuracy remains unmeasured.
 
-**Limitations:** no key signatures, rhythm or mid-system clef changes; no accuracy claim; CLI exposes only threshold/Otsu from the full `DetectionConfig`; failures do not roll back artifacts already written; no README yet.
+**Limitations:** no key signatures, rhythm or mid-system clef changes; no accuracy claim; CLI exposes only threshold/Otsu from the full `DetectionConfig`; failures do not roll back artifacts already written. No README was present at Phase 09 delivery; it now exists.
 
 ---
 
@@ -1530,7 +1530,7 @@ Example:
 - [x] `PROJECT_CONTEXT.md`, `to-do.md` and `PHASE10_REPORT.md` updated.
 - [x] Remaining accuracy and reliability limitations documented without new claims.
 
-**Phase 10 status: COMPLETE. Phase 11 not started.**
+**Phase 10 status: COMPLETE.** Phase 11 is now also complete (see below).
 
 ---
 
@@ -1538,44 +1538,47 @@ Example:
 
 ### 11.1. Documentation
 
-- [ ] Write `README.md`.
-- [ ] Explain project objectives and the detection approach.
-- [ ] Document installation, dependencies and supported input quality.
-- [ ] Explain how to run the CLI and the API.
-- [ ] Document `annotate_sheet_music()` with a signature and example.
-- [ ] Provide input/output examples.
-- [ ] Document current limitations (no key signatures, no rhythm, sparse accidentals in the sample, minimum resolution).
+- [x] Write `README.md`.
+- [x] Explain project objectives and the detection approach. — Includes the actual eight-stage pipeline and a Mermaid flowchart.
+- [x] Document installation, dependencies and supported input quality. — PowerShell and Linux/macOS setup; five pinned direct dependencies; resolution and format limits.
+- [x] Explain how to run the CLI and the API. — All argparse flags documented, with no invented options.
+- [x] Document `annotate_sheet_music()` with a signature and example. — Signature copied from `src/pipeline.py`; example executed successfully.
+- [x] Provide input/output examples. — Tracks `samples/score.png`; documents generated PNG, JSON and debug artifacts.
+- [x] Document current limitations (no key signatures, no rhythm, sparse accidentals in the sample, minimum resolution). — Includes pending pitch/accidental accuracy, same-`x` chord limit, output atomicity and concurrency.
 
 ### 11.2. Final Deliverables
 
-- [ ] Source code.
-- [ ] `requirements.txt` (pinned, includes pytest and Pillow).
-- [ ] `README.md`.
-- [ ] Test suite with synthetic fixtures.
-- [ ] Sample input images (including an accidental fixture).
-- [ ] Annotated output images.
-- [ ] JSON detection results.
-- [ ] Evaluation report.
+- [x] Source code. — Phases 01–10 unchanged; only `requirements.txt` changed outside documentation.
+- [x] `requirements.txt` (pinned, includes pytest and Pillow).
+- [x] `README.md`.
+- [x] Test suite with synthetic fixtures. — 676 collected; 675 passed, 1 documented xfail.
+- [x] Sample input images (including an accidental fixture). — `samples/score.png` is tracked; the accidental fixture is generated deterministically in memory by `tests/fixtures.py` rather than stored as a separate PNG.
+- [x] Annotated output images. — Verified at `output/phase11_verify/annotated_score.png`; normal output path is Git-ignored.
+- [x] JSON detection results. — Verified at `output/phase11_verify/notes.json`, schema version 1.
+- [x] Evaluation report. — Existing `output/evaluation/` reports plus `PHASE11_REPORT.md`.
 
 ### 11.3. Final Verification
 
-- [ ] Clone/set up in a clean environment.
-- [ ] Install dependencies from `requirements.txt`.
-- [ ] Run the complete test suite.
-- [ ] Run the main program on the sample.
-- [ ] Verify the annotated image.
-- [ ] Verify the JSON output.
-- [ ] Verify the documentation.
+- [x] Clone/set up in a clean environment. — Fresh `output/phase11_clean_venv` created without touching `.venv`.
+- [x] Install dependencies from `requirements.txt`. — `pip check` reported no broken requirements.
+- [x] Run the complete test suite. — 676 collected, 675 passed, 1 xfailed in 69.28 s.
+- [x] Run the main program on the sample. — CLI exited 0.
+- [x] Verify the annotated image. — PIL verified and reloaded: 717 × 861 RGB, 81,053 bytes.
+- [x] Verify the JSON output. — Loaded successfully: six top-level sections, schema 1, 316 unique notes, 309 identified, 7 unresolved with null pitch fields.
+- [x] Verify the documentation. — README, `PROJECT_CONTEXT.md`, `to-do.md` and `PHASE11_REPORT.md` checked against actual CLI, API, dependency install and output.
 
 **Final Acceptance Criteria:**
 
-- [ ] `annotate_sheet_music()` works on clean piano sheet music.
-- [ ] Both clefs and multiple systems per page are supported.
-- [ ] Notes A–G and octaves are correct.
-- [ ] Explicit sharps, flats and naturals are supported.
-- [ ] Note names are annotated above noteheads.
-- [ ] Output image and JSON are written successfully.
-- [ ] Automated tests pass.
+- [x] `annotate_sheet_music()` works on clean piano sheet music. — Verified on the bundled sample in the clean environment; this is a structural/execution check, not pitch accuracy.
+- [x] Both clefs and multiple systems per page are supported. — 5 systems, 10 staves, 5 treble + 5 bass on the sample.
+- [ ] Notes A–G and octaves are correct. — **Not verified:** pitch validation remains 0/58 reviewed. This legacy accuracy goal is not a Phase 11 documentation claim.
+- [x] Explicit sharps, flats and naturals are supported. — Implemented and fixture-tested; real-image accidental accuracy remains unmeasured.
+- [x] Note names are annotated above noteheads. — 309 labels; 7 unresolved candidates unlabelled.
+- [x] Output image and JSON are written successfully. — Clean CLI wrote both; hashes match the established baseline.
+- [x] Automated tests pass. — 675 passed, 1 expected xfail, 0 failures.
+
+**Phase 11 status: COMPLETE (documentation, reproducibility and final verification).**
+Musical pitch/accidental accuracy remains pending human validation and is not claimed.
 
 ---
 
@@ -1583,7 +1586,7 @@ Example:
 
 | Phase | Description | Status |
 | --- | --- | --- |
-| 00 | Project Initialization | Partial (Git repository exists; no `README.md`; dependencies installed; Phase 10 changes uncommitted) |
+| 00 | Project Initialization | Done (Git repository exists; `README.md` present; five direct dependencies pinned; Phase 11 changes uncommitted) |
 | 01 | Image Preprocessing | Implementation done (threshold 200 verified, 50/50 lines); 01.7 unit tests and minor debug/doc checkboxes pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Done (21 tests; 5 treble / 5 bass on `samples/score.png`) |
@@ -1594,7 +1597,7 @@ Example:
 | 08 | JSON Export | Done (25 tests; schema version 1 with metadata/summary/systems/staves/notes/accidentals, one record per notehead, unresolved notes preserved, explicit vs effective accidentals, atomic UTF-8 writer, deterministic ordering, NumPy-safe validation; real sample 316 notes / 309 identified / 7 unresolved → `output/notes.json`; called by the Phase 09 pipeline; serialization is not an accuracy measurement) |
 | 09 | Main Function Integration | Done (22 tests; public `annotate_sheet_music()` + `PipelineResult` in `src/pipeline.py`, argparse CLI, Phase 01→08 order, annotated image + JSON, optional debug/config/font/leader lines, overwrite and error handling; real sample 5 systems/10 staves/316 noteheads → 309 identified/7 unresolved; no accuracy claim) |
 | 10 | Quality Assurance & Optimization | Done (16 edge-case tests; audit; debug input-overwrite fix; single-pass annotation; CLI 22.03 s → 6.05 s, resumed median 22.108 s → 5.424 s; byte-identical artifacts; 676/675/1 suite; no accuracy claim) |
-| 11 | Documentation & Finalization | Not started |
+| 11 | Documentation & Finalization | Done (README/Mermaid; five pinned direct dependencies; clean-environment install; 676/675/1 suite; CLI PNG/JSON byte-identical to baseline; 16 debug artifacts; docs and `PHASE11_REPORT.md` synchronized; no accuracy claim) |
 
 ---
 
@@ -1615,9 +1618,10 @@ Example:
 
 ## 6. Current Notes
 
-- `pytest` 9.2 is installed and declared in `requirements.txt`; `tests/` and `pytest.ini` exist.
-- `Pillow` 13 is installed and now declared in `requirements.txt`; it renders the Phase 07 labels because `cv2.putText` cannot draw `♯ ♭ ♮`.
-- The project is a Git repository with a `.gitignore`; Phase 09 is committed as `5008107`, and the Phase 10 source, tests, reports and docs are uncommitted.
+- `pytest` 9.2.0 is pinned in `requirements.txt`; `tests/` and `pytest.ini` exist.
+- `Pillow` 13.0.0 is pinned directly in `requirements.txt`; it renders the Phase 07 labels because `cv2.putText` cannot draw `♯ ♭ ♮`.
+- The project is a Git repository with a `.gitignore`; Phase 10 is committed as `2b28e70`, and the Phase 11 README, dependency pins and docs are uncommitted.
+- The Phase 11 clean environment is `output/phase11_clean_venv` (Git-ignored); it was created from Python 3.12.7 and installed only the finalized `requirements.txt`. The user's existing `.venv` was not modified.
 - `save_binary_image()` writes `255 - binary` for viewing, while the in-memory binary keeps foreground = 255.
 - `preprocess_image()` now defaults to a fixed inverse threshold of 200. Otsu is still available but loses 18 of 50 staff lines on the sample.
 - Phase 02 verified on the sample: 50 lines, 10 staves, 5 systems, `u` = 6 px, measures per system = `[3, 6, 5, 5, 5]` (24 total, matching the printed system numbers 1/4/10/15/20).
