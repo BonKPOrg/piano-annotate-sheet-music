@@ -5,8 +5,8 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phases 01–06 implemented and tested; real-image notehead metrics measured on systems 1–2 against the human annotation set (detection P 0.967 / R 1.000 / F1 0.983 after Fix 7); Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; real pitch and accidental accuracy still not claimed
-> **Last revised:** 2026-11-14 — Phase 06 (accidental detection + measure scope): full suite **557 collected, 556 passed, 1 xfailed** (known same-`x` 0.5u chord limitation); 74 new Phase 06 tests; hand-authored fixture matches 14/14 notes (1 system) and 28/28 (2 systems); real sample smoke only (26 candidates, 4 classified) with no accuracy claim
+> **Current Status:** Phases 01–08 implemented and tested in isolation; Phases 06–08 are not wired into `main.py` (Phase 09). Real-image notehead metrics are measured on systems 1–2 (detection P 0.967 / R 1.000 / F1 0.983 after Fix 7); Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; Phase 07 renders note labels on the real sample (309 labels, no final label-label overlap); Phase 08 exports a stable UTF-8 JSON document (`output/notes.json`). Real pitch and accidental accuracy are still not claimed.
+> **Last revised:** 2026-11-14 — Phase 08 (JSON export): full suite **638 collected, 637 passed, 1 xfailed** (known same-`x` 0.5u chord limitation); 25 exporter tests; real sample 316 notes (309 identified / 7 unresolved), 5 systems, 10 staves, 24 measures, accidental and annotation summaries; `output/notes.json` (~809 KB); serialization does **not** establish musical accuracy.
 
 ---
 
@@ -1266,41 +1266,59 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 
 ### 07.1. Annotation Preparation
 
-- [ ] Load the original image.
-- [ ] Retrieve notehead centers and pitch data.
-- [ ] Compute font size from `u` (e.g. 1.6–2.0u).
-- [ ] Compute label positions above the notehead.
+- [x] Load the original image. (`annotate_notes` accepts the Phase 01 `original` array; the demo in `src/annotator.py` runs the full Phase 01→06 chain.)
+- [x] Retrieve notehead centers and pitch data. (`PitchResult.center_x/center_y`, `staff_id`, `step`, `octave`, accidentals; optional `Notehead` boxes for collision clearance.)
+- [x] Compute font size from `u` (default `annotation_font_size_u = 1.8`, i.e. 1.8 staff spaces).
+- [x] Compute label positions above the notehead. (Centred above first, then deterministic alternatives.)
 
 ### 07.2. Text Rendering
 
-- [ ] Use Pillow + DejaVuSans for Unicode `♯ ♭ ♮`.
-- [ ] Draw the note name with octave (e.g. `C4`, `F♯4`).
-- [ ] Draw a white halo or rounded background behind the text.
-- [ ] Keep labels inside image bounds.
-- [ ] Avoid overlapping labels (vertical stacking and small horizontal nudges).
-- [ ] Avoid covering the notehead, staff lines and barlines.
+- [x] Use Pillow + DejaVuSans for Unicode `♯ ♭ ♮`. (Font resolution checks real glyph support and falls back before raising.)
+- [x] Draw the note name with octave (e.g. `C4`, `F♯4`, `B♭3`).
+- [x] Draw a white halo or rounded background behind the text. (White stroke halo, default `0.15u`.)
+- [x] Keep labels inside image bounds. (Every candidate is clamped with `annotation_edge_margin_u = 0.10`.)
+- [x] Avoid overlapping labels (vertical stacking and small horizontal nudges). (Deterministic above/below/side/tier search; zero label-label overlap in the final real-sample run.)
+- [x] Avoid covering the notehead, staff lines and barlines. (Score penalises notehead, staff-line, barline and ink overlap; 7 real labels are `least_obstructive` when no clean slot exists.)
 
 ### 07.3. Visualization
 
-- [ ] Align labels with notehead centers.
-- [ ] Optionally draw a thin leader line when a label is displaced.
-- [ ] Support high-resolution images (scale font and offsets with `u`).
-- [ ] Save `output/annotated_score.png`.
+- [x] Align labels with notehead centers. (Initial slot is horizontally centred; offsets are recorded in `AnnotationPlacement`.)
+- [x] Optionally draw a thin leader line when a label is displaced. (`leader_lines=True`; default off because a thin connector can resemble a stem.)
+- [x] Support high-resolution images (scale font and offsets with `u`).
+- [x] Save `output/annotated_score.png`. (`save_annotated_image` creates parent directories; demo writes the real sample.)
 
 ### 07.4. Testing
 
-- [ ] Basic annotation rendering.
-- [ ] Accidentals in labels.
-- [ ] Octave labels.
-- [ ] Overlapping labels in dense passages.
-- [ ] Labels near image edges.
-- [ ] Label text does not exceed the image bounds.
+- [x] Basic annotation rendering.
+- [x] Accidentals in labels.
+- [x] Octave labels.
+- [x] Overlapping labels in dense passages.
+- [x] Labels near image edges.
+- [x] Label text does not exceed the image bounds.
 
 **Acceptance Criteria:**
 
-- [ ] Every detected note has a readable annotation.
-- [ ] Each label is visually associated with its notehead.
-- [ ] Original musical symbols remain visible.
+- [x] Every identified note has a readable annotation. (Unresolved/unsupported results intentionally receive no invented label; 309/309 identified results were labelled.)
+- [x] Each label is visually associated with its notehead. (Proximity plus recorded displacement; no human association study was run.)
+- [x] Original musical symbols remain visible. (Halo keeps text legible; labels may sit over staff/beam ink but the score is never erased.)
+
+### 07.5. Implementation Evidence (2026-11-14)
+
+**Public API:** `src/annotator.py` exports `annotate_notes(image, pitch_results, accidental_results=None, config=DEFAULT_CONFIG, *, staff_geometries=None, staff_space=None, noteheads=None, font_path=None, leader_lines=None)`. It returns a new grayscale/BGR/BGRA array with the input's shape, dtype and channel count. Supporting API: `plan_annotations` (placement table without drawing), `format_pitch_label`, `annotation_table`, `annotation_summary`, `save_annotated_image`, `save_annotation_debug`.
+
+**Contract:** `PitchResult` carries no `u`, so callers pass a `PageGeometry`, staff geometries or a page-wide `staff_space`. Missing geometry is a `ValueError` only when a label exists. The annotator never calls `identify_pitches` or `apply_accidental_state`; it formats the fields it is given, so accidentals are not applied twice. The effective Phase 06 accidental wins over the legacy `accidental` field, an ASCII symbol in `pitch`, and an associated explicit glyph. A written natural is omitted (`C4`, not `C♮4`). Unresolved, unsupported-clef and invalid-geometry results are skipped.
+
+**Placement:** candidates are generated above the head (centred, then horizontal nudges), below, left/right, and in higher vertical tiers; all boxes are clamped inside the image. Deterministic order is top-to-bottom, then `x`, then `notehead_id`. The score prioritises (1) zero label-label overlap, (2) zero notehead overlap, (3) low ink coverage, (4) low staff/barline coverage, (5) small displacement. No clean candidate within the search limits yields `least_obstructive`. Statuses: `placed`, `displaced`, `least_obstructive`. Chord members keep one label each and are never merged.
+
+**Rendering:** Pillow anti-aliased dark text with a white stroke halo; DejaVu Sans preferred, then other system fonts, then Pillow's default. An explicit missing `font_path` raises `FileNotFoundError`; no usable font raises `RuntimeError`. The input image is never mutated.
+
+**Tests:** `tests/test_annotator.py` adds **56 tests**: basic rendering and input preservation (gray/BGR/BGRA, BGRA alpha), every accidental spelling and precedence (including no double application and an ambiguous Phase 06 association), all four image edges, adjacent notes, same-`x` chord seconds, an 8-note dense passage with determinism, four identical initial slots, unresolved/empty inputs, invalid images/geometry/duplicate ids, missing staff geometry, invalid `staff_space`, missing and unusable fonts, file/debug output, and a real-sample contract smoke test.
+
+**Verified results at Phase 07 delivery:** full suite was **613 collected, 612 passed, 1 xfailed** (the xfail is the pre-existing same-`x` 0.5u chord limitation). `tests/test_annotator.py` alone: 56 passed; the current suite is 638 collected / 637 passed / 1 xfailed.
+
+**Real sample:** `python -m src.annotator` produced 316 pitch candidates → **309 labels** (309 identified, 7 unresolved unlabelled): 71 `placed`, 231 `displaced`, 7 `least_obstructive`; 6 labels carry a `♯`/`♭`; no pair of final label boxes overlaps. Labels are 11 px DejaVu Sans with a 1 px halo at `u = 6`. Outputs: `output/annotated_score.png` and `output/debug/annotations.json`; 3× inspection crops are under `output/debug/annotated_zoom_*.png`.
+
+**Limitations:** not wired into `main.py` (Phase 09); dense passages move many labels away from their heads and 7 labels cannot avoid all notehead ink; labels may cover staff/beam ink; no human readability or label-accuracy score; pitch/accidental errors from Phases 05–06 are displayed verbatim. Phase 08 later serialized this result; serialization does not change or validate it.
 
 **Expected Output:** `output/annotated_score.png`
 
@@ -1312,12 +1330,15 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 
 ### 08.1. Data Structure
 
-- [ ] Define the schema with `schema_version`.
-- [ ] Store source path, image size and `staff_space`.
-- [ ] Store system and staff identifiers.
-- [ ] Store measure index, clef, letter, accidental, octave, pitch string.
-- [ ] Store notehead coordinates and confidence.
-- [ ] Store `explicit_accidental` and `effective_accidental` separately.
+- [x] Define the schema with `schema_version` (`1`).
+- [x] Store source path, image size and `staff_space`.
+- [x] Store system and staff identifiers.
+- [x] Store measure index, clef, letter, accidental, octave, pitch string.
+- [x] Store notehead coordinates and confidence.
+- [x] Store `explicit_accidental` and `effective_accidental` separately.
+- [x] Preserve unresolved notes with `null` pitch fields instead of omitting them.
+- [x] Emit exactly one note record per physical notehead.
+- [x] Store sounding pitch only when Phase 06 state was already applied; never apply an accidental twice.
 
 Example:
 
@@ -1348,18 +1369,40 @@ Example:
 
 ### 08.2. JSON Export
 
-- [ ] Serialize dataclasses to dicts.
-- [ ] Create the output directory automatically.
-- [ ] Save with UTF-8 encoding and a trailing newline.
-- [ ] Validate the structure after writing.
+- [x] Serialize dataclasses to dicts (reuse existing model `to_dict()` methods).
+- [x] Create the output directory automatically.
+- [x] Save with UTF-8 encoding and a trailing newline.
+- [x] Validate the structure after writing (schema version, required keys, model IDs, statuses, JSON-safe values).
+- [x] Use deterministic key and record ordering; reordered inputs produce byte-identical output.
+- [x] Refuse to overwrite an existing file unless `overwrite=True`; write atomically.
+- [x] Reject NumPy arrays, non-finite floats and unsupported objects with clear exceptions.
 
 ### 08.3. Testing
 
-- [ ] Export a populated result.
-- [ ] Export an empty result (no notes but valid staves).
-- [ ] Export multiple notes and accidentals.
-- [ ] Re-read the file and validate the schema.
-- [ ] Non-ASCII accidental names are preserved.
+- [x] Export a populated result.
+- [x] Export an empty result (no notes but valid staves).
+- [x] Export multiple systems, staves and measures.
+- [x] Export multiple notes and accidentals (sharp, flat, natural).
+- [x] Export filled and hollow noteheads.
+- [x] Export identified and unresolved pitches.
+- [x] Preserve explicit and effective accidental distinctions.
+- [x] Export annotation placement statuses and labels.
+- [x] Re-read the file and validate the schema.
+- [x] Non-ASCII accidental names are preserved (`ensure_ascii=False`).
+- [x] Verify deterministic output and no duplicated or omitted noteheads.
+- [x] Handle invalid input, write failures and missing parent directories.
+- [x] Ensure NumPy scalar values do not break serialization.
+- [x] Verify existing model `to_dict()` output remains compatible.
+
+### 08.4. Implementation Evidence (2026-11-14)
+
+**Public API:** `src/exporter.py` exports `export_annotation_json(data, output_path, *, overwrite=False)`, `export_annotation_result(page, noteheads, pitch_results, accidental_results=None, annotation_placements=None, output_path="output/notes.json", *, source=None, overwrite=False)`, `build_annotation_document(data)` and the frozen input container `AnnotationExport`.
+
+**Schema:** top-level keys are `metadata`, `summary`, `systems`, `staves`, `notes`, `accidentals`. Metadata records schema version `1`, generator, source, image size, `staff_space` and coordinate/bbox conventions. Summary records system/staff/measure/notehead counts, filled/hollow counts, identified/unresolved pitch counts, accidental counts and annotation placement counts (each phase summary is `null` when that phase's output was not supplied). Notes contain one merged record per notehead in musical reading order, including pitch status, letter, octave, pitch, MIDI, ledger count, explicit/effective accidentals, natural and sounding pitch, and nested annotation. Unresolved notes are retained with `null` pitch fields.
+
+**Result:** `python -m src.exporter` writes `output/notes.json` (809,120 bytes): 5 systems, 10 staves, 24 measures, 316 note records (294 filled, 22 hollow), 309 identified / 7 unresolved, 26 accidental glyph candidates (4 classified, 22 ambiguous, 4 associated), 6 sounding changes, 2 inherited notes, and 309 annotation placements (71 `placed`, 231 `displaced`, 7 `least_obstructive`, 6 with accidentals). The file is UTF-8 with readable `♯`/`♭`/`♮`, ends with a newline, and round-trips through `json.loads`.
+
+**Tests:** `tests/test_exporter.py` adds **25 tests** with independently authored expected values; full suite **638 collected, 637 passed, 1 xfailed**. This proves serialization structure only. It is **not** a pitch, accidental or annotation accuracy measurement; all musical values are inherited from Phases 04–07.
 
 **Expected Output:** `output/notes.json`
 
@@ -1502,15 +1545,15 @@ Example:
 
 | Phase | Description | Status |
 | --- | --- | --- |
-| 00 | Project Initialization | Partial (Git repository exists with a clean working tree; no `README.md`; dependencies installed) |
+| 00 | Project Initialization | Partial (Git repository exists; no `README.md`; dependencies installed; Phase 07/08 changes uncommitted) |
 | 01 | Image Preprocessing | Implementation done (threshold 200 verified, 50/50 lines); 01.7 unit tests and minor debug/doc checkboxes pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Done (21 tests; 5 treble / 5 bass on `samples/score.png`) |
-| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests, 316 page heads after Fixes 6–7; full suite 557 collected / 556 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.967 / R 1.000 / F1 0.983 on systems 1–2 and P 0.872 / R 1.000 / F1 0.932 on systems 3–5 after Fix 7; residual beam/stem FPs remain and page-wide hollow classification outside the annotated systems is unvalidated) |
-| 05 | Pitch Identification | Implemented and tested (247 tests: 75 lattice + 119 status/API/overlay + 53 validation workflow; statuses, MIDI, chords and ledger notes; 316 candidates → 309 identified / 7 unresolved on the sample; full suite 557 collected / 556 passed / 1 xfailed; real pitch accuracy pending at 0/58 reviewed, no manual GT) |
+| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests, 316 page heads after Fixes 6–7; current full suite 638 collected / 637 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.967 / R 1.000 / F1 0.983 on systems 1–2 and P 0.872 / R 1.000 / F1 0.932 on systems 3–5 after Fix 7; residual beam/stem FPs remain and page-wide hollow classification outside the annotated systems is unvalidated) |
+| 05 | Pitch Identification | Implemented and tested (247 tests: 75 lattice + 119 status/API/overlay + 53 validation workflow; statuses, MIDI, chords and ledger notes; 316 candidates → 309 identified / 7 unresolved on the sample; current full suite 638 collected / 637 passed / 1 xfailed; real pitch accuracy pending at 0/58 reviewed, no manual GT) |
 | 06 | Accidental Detection | Done (74 tests; explicit `#`/`b`/`♮`, association and measure-scoped state; 14/14 and 28/28 fixture notes matched; real sample smoke only — 4/26 candidates classified, no accuracy claim; not yet wired into `main.py`; key signatures excluded) |
-| 07 | Note Annotation | Not started |
-| 08 | JSON Export | Not started |
+| 07 | Note Annotation | Done in isolation (56 tests; Pillow labels with DejaVu Sans, effective-accidental formatting, per-staff `u` scaling, deterministic collision search, edge clamping, `placed`/`displaced`/`least_obstructive`, debug table, save helpers; real sample 309 labels — 71/231/7, 6 with accidentals, no label-label overlap; not wired into `main.py`; no human readability score) |
+| 08 | JSON Export | Done in isolation (25 tests; schema version 1 with metadata/summary/systems/staves/notes/accidentals, one record per notehead, unresolved notes preserved, explicit vs effective accidentals, atomic UTF-8 writer, deterministic ordering, NumPy-safe validation; real sample 316 notes / 309 identified / 7 unresolved → `output/notes.json`; not wired into `main.py`; serialization is not an accuracy measurement) |
 | 09 | Main Function Integration | Not started |
 | 10 | Quality Assurance & Optimization | Not started |
 | 11 | Documentation & Finalization | Not started |
@@ -1535,16 +1578,16 @@ Example:
 ## 6. Current Notes
 
 - `pytest` 9.2 is installed and declared in `requirements.txt`; `tests/` and `pytest.ini` exist.
-- `Pillow` 13 is available (via Matplotlib) and must be declared in `requirements.txt` when Phase 07 starts.
-- The project is a Git repository with a clean working tree and a `.gitignore`.
+- `Pillow` 13 is installed and now declared in `requirements.txt`; it renders the Phase 07 labels because `cv2.putText` cannot draw `♯ ♭ ♮`.
+- The project is a Git repository with a `.gitignore`; the Phase 07/08 source, tests, docs and generated output are uncommitted.
 - `save_binary_image()` writes `255 - binary` for viewing, while the in-memory binary keeps foreground = 255.
 - `preprocess_image()` now defaults to a fixed inverse threshold of 200. Otsu is still available but loses 18 of 50 staff lines on the sample.
 - Phase 02 verified on the sample: 50 lines, 10 staves, 5 systems, `u` = 6 px, measures per system = `[3, 6, 5, 5, 5]` (24 total, matching the printed system numbers 1/4/10/15/20).
 - `samples/score.png` contains 5 systems and 10 staves, not a single grand staff. Phases 02 and 03 now assume N systems.
 - The sample has no key signature and only isolated inline accidentals. Phase 06 uses an independent synthetic fixture with `#`, `♭` and `♮`; the real sample is a smoke test (26 candidates, 4 classified, 22 ambiguous) with no accuracy claim.
-- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor + 106 detector + 37 evaluation); Phase 05 adds 247 pitch tests (75 lattice + 119 status/API/overlay + 53 validation); Phase 06 adds 74 accidental tests; suite total **557 collected (556 passed, 1 xfailed known limitation)**.
+- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor + 106 detector + 37 evaluation); Phase 05 adds 247 pitch tests (75 lattice + 119 status/API/overlay + 53 validation); Phase 06 adds 74 accidental tests; Phase 07 adds 56 annotation tests; Phase 08 adds 25 exporter tests; suite total **638 collected (637 passed, 1 xfailed known limitation)**.
 - Phase 06 state is keyed by `(staff_id, measure_index, letter)`; because staff IDs are globally unique, systems cannot leak state. Notes with no measure get only their own explicit accidental.
-- Phase 06 is implemented but **not wired into `main.py`**; `main.py` still runs Phases 01–05. Integration is Phase 09 scope.
+- Phases 06–08 are implemented but **not wired into `main.py`**; `main.py` still runs Phases 01–05 and shows natural pitches. Integration is Phase 09 scope. Phase 07's end-to-end demo is `python -m src.annotator`, which writes `output/annotated_score.png` and `output/debug/annotations.json`; it labels 309 of 316 candidates (7 unresolved unlabelled) with 71 `placed`, 231 `displaced`, 7 `least_obstructive` and no final label-label overlap. Phase 08's demo is `python -m src.exporter`, which writes `output/notes.json` (809,120 bytes, schema version 1) with 5 systems, 10 staves, 24 measures and 316 note records (309 identified / 7 unresolved).
 - Step 6 adds an independent annotation/evaluation workflow. `tests/ground_truth/score_systems_1_2.json` was later completed by a human (116 notes, staff IDs 1–4) and evaluated: detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5; `tools/evaluate_noteheads.py` still reports PENDING for an empty/draft file.
 - Phase 05 maps 316 detected heads to 309 identified natural pitches (147 treble / 162 bass; 90 ledger-line positions) and reports 7 off-lattice positions as `unresolved` with no pitch. These are geometry outputs, not pitch-accuracy measurements; no manual pitch ground truth exists.
 - The annotation GUI uses a desktop Matplotlib backend; it was smoke-tested headlessly, but a human annotation session has not been run.

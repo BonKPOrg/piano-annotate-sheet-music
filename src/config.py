@@ -273,6 +273,26 @@ class DetectionConfig:
     # notehead that sits on top of the glyph cannot be its target.
     accidental_head_overlap_tolerance_u: float = 0.15
 
+    # --- Note annotation (Phase 07) -----------------------------------
+    # Labels are sized and displaced relative to the owning staff's ``u``.
+    # A DejaVu Sans glyph at 1.8u has an ink height near one staff space, so
+    # the label stays readable without hiding the score at the sample's
+    # u = 6 px. The halo is a thin white outline, not a filled text box.
+    annotation_font_size_u: float = 1.8
+    annotation_label_gap_u: float = 0.40
+    annotation_halo_width_u: float = 0.15
+    annotation_collision_padding_u: float = 0.15
+    annotation_notehead_clearance_u: float = 0.20
+    annotation_edge_margin_u: float = 0.10
+    # Deterministic search around the initial above-notehead position.
+    annotation_horizontal_step_u: float = 0.70
+    annotation_horizontal_max_u: float = 3.00
+    annotation_vertical_step_u: float = 0.90
+    annotation_vertical_max_u: float = 3.60
+    # Off by default: the normal output stays an uncluttered score. A leader
+    # line can be enabled for displaced labels when inspecting dense pages.
+    annotation_leader_line: bool = False
+
     # False-positive filters.
     notehead_barline_tolerance_u: float = 0.35
     notehead_dot_max_area_u2: float = 0.20
