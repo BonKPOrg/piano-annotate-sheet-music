@@ -62,6 +62,7 @@ __all__ = [
     "ACCIDENTAL_LABELS",
     "AnnotationPlacement",
     "annotate_notes",
+    "plan_and_annotate",
     "plan_annotations",
     "format_pitch_label",
     "annotation_table",
@@ -259,11 +260,15 @@ def _gray_image(image: np.ndarray) -> np.ndarray:
 
 
 def _intersection_area(a: Rect, b: Rect) -> int:
-    width = min(a[2], b[2]) - max(a[0], b[0])
-    height = min(a[3], b[3]) - max(a[1], b[1])
-    if width <= 0 or height <= 0:
+    # This is the annotation planner's hottest leaf (millions of calls on a
+    # dense page). Direct comparisons avoid four built-in calls per pair.
+    left = a[0] if a[0] > b[0] else b[0]
+    top = a[1] if a[1] > b[1] else b[1]
+    right = a[2] if a[2] < b[2] else b[2]
+    bottom = a[3] if a[3] < b[3] else b[3]
+    if right <= left or bottom <= top:
         return 0
-    return width * height
+    return (right - left) * (bottom - top)
 
 
 def _expand(rect: Rect, amount: float) -> Rect:
@@ -1130,6 +1135,113 @@ def plan_annotations(
     return [label.placement for label in labels]
 
 
+def plan_and_annotate(
+    image: np.ndarray,
+    pitch_results: Iterable[PitchResult],
+    accidental_results: Any = None,
+    config: DetectionConfig | None = DEFAULT_CONFIG,
+    *,
+    staff_geometries: Any = None,
+    staff_space: float | None = None,
+    noteheads: Iterable[Notehead] | None = None,
+    font_path: str | Path | None = None,
+    leader_lines: bool | None = None,
+) -> tuple[list[AnnotationPlacement], np.ndarray]:
+    """Plan and draw labels in one pass, returning both results.
+
+    This is the efficient entry point for pipelines that need the placement
+    table for export as well as the rendered image. It produces exactly the
+    same placements as :func:`plan_annotations` and the same pixels as
+    :func:`annotate_notes`, but performs the deterministic collision search
+    only once. Arguments and exceptions are identical to
+    :func:`annotate_notes`.
+    """
+    _validate_image(image)
+    settings = _config(config)
+    labels = _plan_labels(
+        image,
+        pitch_results,
+        accidental_results,
+        settings,
+        staff_geometries,
+        staff_space,
+        noteheads,
+        font_path,
+    )
+    placements = [label.placement for label in labels]
+    annotated = _render_planned_labels(
+        image, labels, leader_lines=leader_lines, settings=settings
+    )
+    return placements, annotated
+
+
+def _render_planned_labels(
+    image: np.ndarray,
+    labels: Sequence[_PlacedLabel],
+    *,
+    leader_lines: bool | None,
+    settings: DetectionConfig,
+) -> np.ndarray:
+    """Render an already planned label set onto a copy of ``image``."""
+    if not labels:
+        return image.copy()
+
+    if leader_lines is None:
+        leader_lines = bool(getattr(settings, "annotation_leader_line", False))
+
+    if image.ndim == 2:
+        canvas = Image.fromarray(image.copy(), mode="L")
+        ink_colour: Any = 20
+        halo_colour: Any = 255
+        leader_colour: Any = 110
+    elif image.shape[2] == 3:
+        rgb = np.ascontiguousarray(image[:, :, ::-1])
+        canvas = Image.fromarray(rgb, mode="RGB")
+        ink_colour = (20, 20, 20)
+        halo_colour = (255, 255, 255)
+        leader_colour = (110, 110, 110)
+    else:
+        rgba = np.ascontiguousarray(image[:, :, [2, 1, 0, 3]])
+        canvas = Image.fromarray(rgba, mode="RGBA")
+        ink_colour = (20, 20, 20, 255)
+        halo_colour = (255, 255, 255, 255)
+        leader_colour = (110, 110, 110, 255)
+
+    draw = ImageDraw.Draw(canvas)
+    if leader_lines:
+        for item in labels:
+            placement = item.placement
+            if not placement.displaced:
+                continue
+            left, top, right, bottom = placement.bbox
+            px = min(max(placement.center_x, left), right)
+            py = min(max(placement.center_y, top), bottom)
+            if math.hypot(px - placement.center_x, py - placement.center_y) < 0.5:
+                continue
+            width = max(1, int(round(0.06 * item.entry.staff_space)))
+            start = (int(round(placement.center_x)), int(round(placement.center_y)))
+            end = (int(round(px)), int(round(py)))
+            draw.line([start, end], fill=halo_colour, width=width + 2)
+            draw.line([start, end], fill=leader_colour, width=width)
+
+    for item in labels:
+        draw.text(
+            item.placement.position,
+            item.placement.label,
+            font=item.font,
+            fill=ink_colour,
+            stroke_width=item.halo,
+            stroke_fill=halo_colour,
+        )
+
+    array = np.asarray(canvas)
+    if image.ndim == 2:
+        return np.array(array, dtype=np.uint8, copy=True)
+    if image.shape[2] == 3:
+        return np.ascontiguousarray(array[:, :, ::-1], dtype=np.uint8)
+    return np.ascontiguousarray(array[:, :, [2, 1, 0, 3]], dtype=np.uint8)
+
+
 def annotate_notes(
     image: np.ndarray,
     pitch_results: Iterable[PitchResult],
@@ -1189,63 +1301,9 @@ def annotate_notes(
         noteheads,
         font_path,
     )
-    if not labels:
-        return image.copy()
-
-    if leader_lines is None:
-        leader_lines = bool(getattr(settings, "annotation_leader_line", False))
-
-    if image.ndim == 2:
-        canvas = Image.fromarray(image.copy(), mode="L")
-        ink_colour: Any = 20
-        halo_colour: Any = 255
-        leader_colour: Any = 110
-    elif image.shape[2] == 3:
-        rgb = np.ascontiguousarray(image[:, :, ::-1])
-        canvas = Image.fromarray(rgb, mode="RGB")
-        ink_colour = (20, 20, 20)
-        halo_colour = (255, 255, 255)
-        leader_colour = (110, 110, 110)
-    else:
-        rgba = np.ascontiguousarray(image[:, :, [2, 1, 0, 3]])
-        canvas = Image.fromarray(rgba, mode="RGBA")
-        ink_colour = (20, 20, 20, 255)
-        halo_colour = (255, 255, 255, 255)
-        leader_colour = (110, 110, 110, 255)
-
-    draw = ImageDraw.Draw(canvas)
-    if leader_lines:
-        for item in labels:
-            placement = item.placement
-            if not placement.displaced:
-                continue
-            left, top, right, bottom = placement.bbox
-            px = min(max(placement.center_x, left), right)
-            py = min(max(placement.center_y, top), bottom)
-            if math.hypot(px - placement.center_x, py - placement.center_y) < 0.5:
-                continue
-            width = max(1, int(round(0.06 * item.entry.staff_space)))
-            start = (int(round(placement.center_x)), int(round(placement.center_y)))
-            end = (int(round(px)), int(round(py)))
-            draw.line([start, end], fill=halo_colour, width=width + 2)
-            draw.line([start, end], fill=leader_colour, width=width)
-
-    for item in labels:
-        draw.text(
-            item.placement.position,
-            item.placement.label,
-            font=item.font,
-            fill=ink_colour,
-            stroke_width=item.halo,
-            stroke_fill=halo_colour,
-        )
-
-    array = np.asarray(canvas)
-    if image.ndim == 2:
-        return np.array(array, dtype=np.uint8, copy=True)
-    if image.shape[2] == 3:
-        return np.ascontiguousarray(array[:, :, ::-1], dtype=np.uint8)
-    return np.ascontiguousarray(array[:, :, [2, 1, 0, 3]], dtype=np.uint8)
+    return _render_planned_labels(
+        image, labels, leader_lines=leader_lines, settings=settings
+    )
 
 
 def annotation_table(

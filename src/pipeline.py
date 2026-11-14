@@ -30,8 +30,7 @@ from .accidental_detector import (
 )
 from .annotator import (
     AnnotationPlacement,
-    annotate_notes,
-    plan_annotations,
+    plan_and_annotate,
     save_annotated_image,
     save_annotation_debug,
 )
@@ -162,6 +161,16 @@ def _prepare_outputs(
         if source_resolved == target.resolve():
             raise ValueError(
                 f"refusing to overwrite the input image with {target.name}"
+            )
+    if debug:
+        try:
+            source_resolved.relative_to(debug_dir.resolve())
+        except ValueError:
+            pass
+        else:
+            raise ValueError(
+                "refusing to overwrite the input image with debug artifacts "
+                f"under {debug_dir}"
             )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -382,16 +391,7 @@ def annotate_sheet_music(
     sounding_pitches = apply_accidental_state(
         natural_pitches, accidental_results.associations
     )
-    placements = plan_annotations(
-        original,
-        sounding_pitches,
-        accidental_results,
-        config=settings,
-        staff_geometries=page,
-        noteheads=noteheads,
-        font_path=font_path,
-    )
-    annotated = annotate_notes(
+    placements, annotated = plan_and_annotate(
         original,
         sounding_pitches,
         accidental_results,
