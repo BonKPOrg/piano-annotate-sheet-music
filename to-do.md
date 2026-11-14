@@ -5,8 +5,8 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phases 01–05 implemented and tested; real-image notehead metrics measured on systems 1–2 against the human annotation set (detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5); real pitch accuracy still not claimed
-> **Last revised:** 2026-11-12 — Phase 04 Fix 5 (beam-bar guard): 281 collected, 280 passed, 1 xfailed known limitation; 24 in-scope beam false positives removed with no TP loss, FP 27 → 3 and F1 0.896 → 0.987 on the frozen annotation set; real pitch accuracy not claimed
+> **Current Status:** Phases 01–06 implemented and tested; real-image notehead metrics measured on systems 1–2 against the human annotation set (detection P 0.967 / R 1.000 / F1 0.983 after Fix 7); Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; real pitch and accidental accuracy still not claimed
+> **Last revised:** 2026-11-14 — Phase 06 (accidental detection + measure scope): full suite **557 collected, 556 passed, 1 xfailed** (known same-`x` 0.5u chord limitation); 74 new Phase 06 tests; hand-authored fixture matches 14/14 notes (1 system) and 28/28 (2 systems); real sample smoke only (26 candidates, 4 classified) with no accuracy claim
 
 ---
 
@@ -1172,9 +1172,9 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 
 **Artifacts:** console status/letter/octave/MIDI report plus ten sample rows; `output/debug/pitches.png` (identical image shown as the third Matplotlib panel); `output/debug/pitches.json` (summary + one row per candidate, unresolved rows with `pitch: null` and `status_detail`); and `output/debug/pitches_report.txt` (readable table plus the non-identified candidate list). The earlier `map_page_pitches` console block is replaced by this report; `map_page_pitches` itself is unchanged.
 
-**Test result:** `tests/test_pitch_detector.py` has 119 tests (including JSON/text report contents and the empty-page case) and `tests/test_pitch_mapper.py` still has 75. The full suite is **430 collected, 429 passed, 1 xfailed** (pre-existing same-`x` 0.5u chord limitation), 0 failed/skipped/errors.
+**Test result:** `tests/test_pitch_detector.py` has 119 tests (including JSON/text report contents and the empty-page case) and `tests/test_pitch_mapper.py` still has 75. After Phase 06 the full suite is **557 collected, 556 passed, 1 xfailed** (pre-existing same-`x` 0.5u chord limitation), 0 failed/skipped/errors.
 
-**Limitations:** no pitch ground truth, so the 309 pitches are deterministic geometry outputs rather than an accuracy result; `unresolved` measures vertical localisation, not notehead validity; overlay labels crowd in dense passages at `u = 6`; mid-system clef changes and non-treble/bass clefs remain unsupported by design. Phase 06 was not started.
+**Limitations:** no pitch ground truth, so the 309 pitches are deterministic geometry outputs rather than an accuracy result; `unresolved` measures vertical localisation, not notehead validity; overlay labels crowd in dense passages at `u = 6`; mid-system clef changes and non-treble/bass clefs remain unsupported by design. Phase 06 was not part of this change; it is now implemented separately (see 06.6).
 
 
 ---
@@ -1183,52 +1183,80 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 
 **Objective:** Detect explicit `#`, `b`, `♮` immediately left of a notehead and apply them for the rest of the measure.
 
+**Status: complete and tested in isolation.** `src/accidental_detector.py` implements candidate search, classification, association and measure-scoped state. It is **not yet wired into `main.py`**; pipeline integration belongs to Phase 09. Key signatures are deliberately not interpreted.
+
 ### 06.1. Fixture First
 
-- [ ] Obtain or generate a fixture that contains sharps, flats and naturals. `samples/score.png` has none.
-- [ ] Add the fixture to `tests/` and reference it from the tests.
-- [ ] Document the expected accidentals per note in the fixture.
+- [x] Obtain or generate a fixture that contains sharps, flats and naturals. `samples/score.png` has none. — `tests/fixtures.make_accidental_score()` renders an independent score with 6 explicit accidentals per system (3 sharp, 2 flat, 1 natural), 14 notes across 5 measures, optional 1 or 2 systems, plus a distant dot/rest decoration pair.
+- [x] Add the fixture to `tests/` and reference it from the tests. — `tests/test_accidental_detector.py` runs the fixture through the full Phase 02→06 chain.
+- [x] Document the expected accidentals per note in the fixture. — `make_accidental_score()` returns a `notes` metadata list with `natural_pitch`, `explicit_accidental`, `effective_accidental`, `sounding_pitch` and `measure_index`; tests assert every field for every note without consulting detector output.
 
 ### 06.2. Candidate Region Detection
 
-- [ ] Search left of each notehead: ≤ 2.5u horizontal, ± 1.5u vertical.
-- [ ] Extract connected components in that window.
-- [ ] Normalize candidate glyph height.
-- [ ] Exclude dots, rests, noteheads, stems and barline fragments.
+- [x] Search left of each notehead: ≤ 2.5u horizontal, ± 1.5u vertical. — `accidental_search_region()` uses `accidental_search_left_u = 2.5`, `accidental_search_vertical_u = 1.5`, and a `0.35u` gap from the head centre.
+- [x] Extract connected components in that window. — `extract_accidental_glyphs()` cleans the crop, runs 8-connected components, and applies width/height/area/fill gates.
+- [x] Normalize candidate glyph height. — `normalize_accidental_glyph()` maps each candidate onto the shared 64×64 canvas while preserving aspect (`accidental_template_size = 64`).
+- [x] Exclude dots, rests, noteheads, stems and barline fragments. — Staff-line rows are removed by row coverage; size/fill/aspect gates reject dots, rests, stems and fragments; per-component notehead overlap (`accidental_max_notehead_overlap = 0.50`) rejects Phase 04 notehead components without erasing a genuine accidental beside a tightly spaced head.
 
 ### 06.3. Accidental Classification
 
-- [ ] Build sharp, flat and natural templates at the measured `u`.
-- [ ] Classify with template matching above a confidence threshold.
-- [ ] Associate each accidental with the nearest eligible notehead to its right.
-- [ ] Handle multiple notes close together.
-- [ ] Handle multiple accidentals in the same measure.
+- [x] Build sharp, flat and natural templates at the measured `u`. — `load_accidental_templates()` loads two canonical banks per symbol (font rendering + geometric primitive) from `src/templates/accidental_{sharp,flat,natural}[_geometric].png`; both the template and candidate are normalized to 64×64, making matching scale-independent instead of rebuilding per `u`. `tools/generate_accidental_templates.py` regenerates the banks.
+- [x] Classify with template matching above a confidence threshold. — Best NCC per symbol bank must reach `accidental_min_score = 0.45` and lead the runner-up by `accidental_min_margin = 0.08`; otherwise the glyph is `ambiguous` with `kind=None`.
+- [x] Associate each accidental with the nearest eligible notehead to its right. — `detect_accidentals()` requires the same staff, a `0.45u…2.5u` horizontal gap, `≤1.5u` vertical offset, and a head whose left edge is not covered by the glyph (`accidental_head_overlap_tolerance_u = 0.15`).
+- [x] Handle multiple notes close together. — Horizontal gap plus vertical tie-breaking (`accidental_chord_dx_u = 0.50`, `accidental_chord_dy_tie_u = 0.30`); true ties become `ambiguous` rather than a silent guess.
+- [x] Handle multiple accidentals in the same measure. — Every glyph is associated independently; later notes of the same letter inherit through the measure state map.
 
 ### 06.4. Measure-Scoped State
 
-- [ ] Keep a state map keyed by `(staff_id, measure_id, letter)`.
-- [ ] Apply an accidental to **all octaves of that pitch class** in the same staff and measure (musical rule — the original "same pitch and octave" wording was incorrect).
-- [ ] A natural cancels a previous accidental.
-- [ ] Reset the state at every barline.
-- [ ] Do not interpret key signatures in this version.
-- [ ] Report both `explicit_accidental` and `effective_accidental`.
+- [x] Keep a state map keyed by `(staff_id, measure_id, letter)`. — Implemented as `(staff_id, measure_index, step)`; staff IDs are globally unique, so state cannot leak across systems.
+- [x] Apply an accidental to **all octaves of that pitch class** in the same staff and measure (musical rule — the original "same pitch and octave" wording was incorrect). — `apply_accidental_state()` looks up by letter only, so `F#4` also makes a later `F#5` sharp.
+- [x] A natural cancels a previous accidental. — A `natural` is stored as the active state; subsequent notes become natural (MIDI unchanged, no `#`/`b` in the pitch string).
+- [x] Reset the state at every barline. — The measure index is part of the key; a new measure starts with an empty entry.
+- [x] Do not interpret key signatures in this version. — Only glyphs found inside a head's local window are candidates; no staff-start key-signature scan exists.
+- [x] Report both `explicit_accidental` and `effective_accidental`. — `PitchResult` also records `accidental_status` (`explicit`/`inherited`/`none`), `accidental_confidence`, `natural_pitch` and `natural_midi`.
 
 ### 06.5. Testing
 
-- [ ] Sharp, flat, natural on synthetic fixtures.
-- [ ] Accidental-to-note association with a gap and with tight spacing.
-- [ ] Persistence to a later note of the same pitch class and octave.
-- [ ] Persistence across octaves of the same pitch class.
-- [ ] Natural cancels a previous sharp/flat.
-- [ ] Reset at a barline.
-- [ ] No accidental in a region containing a dot or a rest.
+- [x] Sharp, flat, natural on synthetic fixtures. — Independent primitive classification plus full-pipeline detection for all three symbols.
+- [x] Accidental-to-note association with a gap and with tight spacing. — `1.6u` normal spacing and `1.1u` tight spacing; tighter values make the renderer itself unreliable.
+- [x] Persistence to a later note of the same pitch class and octave. — Covered for sharp and flat.
+- [x] Persistence across octaves of the same pitch class. — `F#4` → later `F#5` shares the state.
+- [x] Natural cancels a previous sharp/flat. — Separate regressions for both directions.
+- [x] Reset at a barline. — Same letter in the next measure stays natural.
+- [x] No accidental in a region containing a dot or a rest. — Augmentation dot and quarter/eighth/half/whole rest fixtures produce no glyph; the accidental fixture's own dot/rest decorations are never classified.
 
 **Acceptance Criteria:**
 
-- [ ] Explicit accidentals recognized with high confidence.
-- [ ] Accidentals associated with the correct notes.
-- [ ] Pitch strings include the effective accidental.
-- [ ] State resets at barlines and applies across octaves.
+- [x] Explicit accidentals recognized with high confidence. — Synthetic fixture: 6/6 glyphs classified at `u = 16` (3 sharp, 2 flat, 1 natural), every symbol matched to its authored note.
+- [x] Accidentals associated with the correct notes. — 14/14 fixture notes match `explicit_accidental`/`effective_accidental`/pitch/measure; 28/28 across two systems.
+- [x] Pitch strings include the effective accidental. — `sounding_pitch()` yields ASCII `F#4`, `Bb3`, natural `C4`; MIDI shifts by ±1 semitone.
+- [x] State resets at barlines and applies across octaves. — Dedicated reset, cross-octave, per-staff and per-system tests.
+
+### 06.6. Implementation Evidence (2026-11-14)
+
+**Module and API:** `src/accidental_detector.py` exports `accidental_search_region`, `clean_accidental_region`, `extract_accidental_glyphs`, `normalize_accidental_glyph`, `load_accidental_templates`, `classify_accidental_glyph`, `detect_accidentals`, `apply_accidental_state`, `sounding_pitch`, `accidental_table`, `accidental_summary`, `draw_accidental_matches` and `save_accidental_visualization`, plus the `AccidentalGlyph`, `AccidentalAssociation` and `AccidentalDetectionResult` dataclasses (all with `to_dict()`). Candidate kinds are `sharp`/`flat`/`natural`; association statuses are `associated`/`none`/`ambiguous`/`invalid_geometry`.
+
+**Hardening changes made while writing the tests (Phase 04 thresholds and Phase 05 geometry unchanged):**
+
+1. The search crop now ends at `head_box[0] - 2`, so the head's own first ink column cannot merge with a tightly spaced accidental.
+2. Blanket notehead masking was replaced by per-component overlap rejection (`_is_notehead_component`), so a Phase 04 accidental-shaped false positive cannot erase the real glyph.
+3. Association rejects a head whose bbox overlaps the glyph (`accidental_head_overlap_tolerance_u`), so a false-positive "notehead" on the accidental cannot steal it.
+4. Edge-clipped search boxes are returned ordered and non-negative; a zero-width box yields no candidates instead of an OpenCV error.
+5. State application registers explicit accidentals at the same `(staff, system, measure, x)` before resolving simultaneous chord members, so an accidental printed on a lower octave also reaches its octave-doubled partner.
+
+**Supporting changes:** `src/config.py` gained `accidental_max_notehead_overlap = 0.50` and `accidental_head_overlap_tolerance_u = 0.15` (the other `accidental_*` settings already existed); `tests/fixtures.py` already contained `make_accidental_score`, `draw_accidental` and `make_notehead_score`.
+
+**Tests:** `tests/test_accidental_detector.py` adds **74 tests** in four groups: candidate extraction/classification (templates, normalization, search geometry, clipping, shape gates, dot/rest negatives, ambiguous glyphs, `u = 6/12/16/24`, both clefs); association (nearest head, tight spacing, multiple symbols per measure, chord alignment, ambiguity, unrelated/other-staff heads, Phase 04 false-positive head); measure state (sharp/flat persistence, cross-octave, natural cancellation, barline reset, independent staves/systems, explicit vs inherited, MIDI ±1, chord octave duplicate, no input mutation, output order, MIDI range); and fixture/regression/smoke (14-note and 28-note hand-authored fixtures, decoration negatives, no-accidental fixture, summary/JSON, real-sample contract). Expected values are authored in the test/fixture, never derived from the detector.
+
+**Verified results:**
+
+- Full suite: **557 collected, 556 passed, 1 xfailed** (the pre-existing strict same-`x` 0.5u chord-second limitation); 10 runtime warnings, all from synthetic fixtures that intentionally omit a clef.
+- One-system fixture: 14/14 expected notes matched; 6 glyphs (3 sharp, 2 flat, 1 natural); 6 explicit associations, 8 sounding pitch changes, 3 inherited notes. Phase 04 reports 15 heads because one accidental-shaped glyph is also a head; Phase 06 associates the real glyph correctly and leaves the extra head without an accidental.
+- Two-system fixture: 28/28 notes matched; 12 glyphs; 12 explicit, 16 sounding changes, 6 inherited; no state leakage between systems.
+- Real sample (`samples/score.png`): 316 heads, 26 glyph candidates, 4 classified (1 sharp, 3 flat), 22 ambiguous, 4 associated, 6 sounding changes, 2 inherited. **This is a smoke test only.** The sample has no authoritative accidental inventory, and 22/26 candidates are ambiguous, so no accidental precision/recall/accuracy is claimed. The suspected sharp near `x≈240, y≈305` is actually two stacked hollow chord noteheads.
+- Debug images (gitignored): `output/debug/accidentals.png`, `output/debug/pitches_with_accidentals.png`, `output/debug/accidentals_fixture_two_systems.png`, `output/debug/pitches_accidentals_fixture_two_systems.png`, `output/debug/sample_system2_bass_zoom.png`.
+
+**Limitations:** no key-signature interpretation; no chord-column accidental sharing beyond the explicit-symbol-before-resolution rule; notes whose `measure_index` is `None` receive only their own explicit symbol and never persist state; real-image accidental accuracy is unmeasured; classification at `u = 6` remains conservative (many `ambiguous` results); `main.py` still runs Phases 01–05, so Phase 06 is not yet part of the demo pipeline (Phase 09 scope). Phase 05 pitch validation remains **0/58 reviewed** — Phase 06 does not change that status.
 
 ---
 
@@ -1478,9 +1506,9 @@ Example:
 | 01 | Image Preprocessing | Implementation done (threshold 200 verified, 50/50 lines); 01.7 unit tests and minor debug/doc checkboxes pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Done (21 tests; 5 treble / 5 bass on `samples/score.png`) |
-| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests, 316 page heads after Fixes 6–7; full suite 430 collected / 429 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.967 / R 1.000 / F1 0.983 on systems 1–2 and P 0.872 / R 1.000 / F1 0.932 on systems 3–5 after Fix 7; residual beam/stem FPs remain and page-wide hollow classification outside the annotated systems is unvalidated) |
-| 05 | Pitch Identification | Implemented and tested (194 tests: 75 lattice + 119 status/API/overlay; statuses, MIDI, chords and ledger notes; 316 candidates → 309 identified / 7 unresolved on the sample; full suite 430 collected / 429 passed / 1 xfailed; real pitch accuracy pending, no manual GT) |
-| 06 | Accidental Detection | Not started (blocked on fixture) |
+| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests, 316 page heads after Fixes 6–7; full suite 557 collected / 556 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.967 / R 1.000 / F1 0.983 on systems 1–2 and P 0.872 / R 1.000 / F1 0.932 on systems 3–5 after Fix 7; residual beam/stem FPs remain and page-wide hollow classification outside the annotated systems is unvalidated) |
+| 05 | Pitch Identification | Implemented and tested (247 tests: 75 lattice + 119 status/API/overlay + 53 validation workflow; statuses, MIDI, chords and ledger notes; 316 candidates → 309 identified / 7 unresolved on the sample; full suite 557 collected / 556 passed / 1 xfailed; real pitch accuracy pending at 0/58 reviewed, no manual GT) |
+| 06 | Accidental Detection | Done (74 tests; explicit `#`/`b`/`♮`, association and measure-scoped state; 14/14 and 28/28 fixture notes matched; real sample smoke only — 4/26 candidates classified, no accuracy claim; not yet wired into `main.py`; key signatures excluded) |
 | 07 | Note Annotation | Not started |
 | 08 | JSON Export | Not started |
 | 09 | Main Function Integration | Not started |
@@ -1496,7 +1524,7 @@ Example:
 | R1 | `u` = 6 px in the only sample; noteheads are 8×6 px | High | Get a higher-resolution render if possible; otherwise validate template matching at this scale and document `u ≥ 8` as preferred |
 | R2 | Faint staff lines lost by thresholding | High | Fixed threshold 200 (verified 50/50 lines); assert line count before continuing |
 | R3 | Chords and stems merge noteheads into one component | High | Hybrid CC/contour + template evidence; anisotropic NMS that keeps 0.5u vertical stacks |
-| R4 | Accidentals barely represented in the sample | Medium | At least one inline sharp observed, but no key signature and no authoritative accidental inventory; build a synthetic fixture plus a second real score before Phase 06 |
+| R4 | Accidentals barely represented in the sample | Medium | Synthetic fixture (1–2 systems) now covers `#`, `♭` and `♮`; real sample remains smoke-only with 22/26 ambiguous candidates and no authoritative inventory |
 | R5 | Rests, dots, text, system numbers cause false positives | Medium | Region masks and size/shape filters |
 | R6 | Blur/compression artifacts at 1 px line width | Medium | Prefer sharper input; light denoising only if lines survive |
 | R7 | Clef shape variation across fonts | Low | Template + piano-position prior + confidence flag |
@@ -1513,8 +1541,10 @@ Example:
 - `preprocess_image()` now defaults to a fixed inverse threshold of 200. Otsu is still available but loses 18 of 50 staff lines on the sample.
 - Phase 02 verified on the sample: 50 lines, 10 staves, 5 systems, `u` = 6 px, measures per system = `[3, 6, 5, 5, 5]` (24 total, matching the printed system numbers 1/4/10/15/20).
 - `samples/score.png` contains 5 systems and 10 staves, not a single grand staff. Phases 02 and 03 now assume N systems.
-- The sample has no key signature and only isolated inline accidentals (at least one sharp observed in the system-2 bass staff), so Phase 06 still requires a dedicated fixture and an exhaustive accidental inventory.
-- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor + 106 detector + 37 evaluation); Phase 05 adds 194 pitch tests (75 lattice + 119 status/API/overlay); suite total 430 collected (429 passed, 1 xfailed known limitation).
+- The sample has no key signature and only isolated inline accidentals. Phase 06 uses an independent synthetic fixture with `#`, `♭` and `♮`; the real sample is a smoke test (26 candidates, 4 classified, 22 ambiguous) with no accuracy claim.
+- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor + 106 detector + 37 evaluation); Phase 05 adds 247 pitch tests (75 lattice + 119 status/API/overlay + 53 validation); Phase 06 adds 74 accidental tests; suite total **557 collected (556 passed, 1 xfailed known limitation)**.
+- Phase 06 state is keyed by `(staff_id, measure_index, letter)`; because staff IDs are globally unique, systems cannot leak state. Notes with no measure get only their own explicit accidental.
+- Phase 06 is implemented but **not wired into `main.py`**; `main.py` still runs Phases 01–05. Integration is Phase 09 scope.
 - Step 6 adds an independent annotation/evaluation workflow. `tests/ground_truth/score_systems_1_2.json` was later completed by a human (116 notes, staff IDs 1–4) and evaluated: detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5; `tools/evaluate_noteheads.py` still reports PENDING for an empty/draft file.
 - Phase 05 maps 316 detected heads to 309 identified natural pitches (147 treble / 162 bass; 90 ledger-line positions) and reports 7 off-lattice positions as `unresolved` with no pitch. These are geometry outputs, not pitch-accuracy measurements; no manual pitch ground truth exists.
 - The annotation GUI uses a desktop Matplotlib backend; it was smoke-tested headlessly, but a human annotation session has not been run.

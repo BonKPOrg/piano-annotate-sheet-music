@@ -264,6 +264,14 @@ class DetectionConfig:
     accidental_association_vertical_u: float = 1.5
     accidental_chord_dx_u: float = 0.50
     accidental_chord_dy_tie_u: float = 0.30
+    # A candidate component that is mostly inside a notehead box is that
+    # notehead, not an accidental. The fraction is of the component's bbox
+    # area; a genuine accidental only grazes a tightly spaced neighbour.
+    accidental_max_notehead_overlap: float = 0.50
+    # An accidental must end at (or before) the left edge of the head it
+    # modifies. A few pixels of bbox slack absorb line-aware padding, but a
+    # notehead that sits on top of the glyph cannot be its target.
+    accidental_head_overlap_tolerance_u: float = 0.15
 
     # False-positive filters.
     notehead_barline_tolerance_u: float = 0.35

@@ -257,7 +257,11 @@ def accidental_search_region(
     )
     head_box = getattr(notehead, "bbox", None)
     if head_box is not None:
-        right = min(right, int(head_box[0]) - 1)
+        # Keep the head's own leftmost ink column out of the crop. A bbox is
+        # inclusive and may start one pixel inside the drawn ellipse; leaving
+        # that column in can touch a tightly spaced accidental and merge the
+        # two components.
+        right = min(right, int(head_box[0]) - 2)
     top = int(
         math.floor(float(notehead.center_y) - config.accidental_search_vertical_u * u)
     )
@@ -273,6 +277,13 @@ def accidental_search_region(
         top = max(0, top)
         right = min(width - 1, right)
         bottom = min(height - 1, bottom)
+        # A head at the page edge can leave no room to its left. Keep the
+        # returned box ordered and non-negative; the extractor then treats a
+        # one-pixel box as empty ink and returns no candidate.
+        if right < left:
+            right = left
+        if bottom < top:
+            bottom = top
     return left, top, right, bottom
 
 
@@ -429,26 +440,42 @@ def _component_shape_ok(
     )
 
 
-def _overlaps_another_notehead(
+def _bbox_intersection_area(
+    a: tuple[int, int, int, int],
+    b: tuple[int, int, int, int],
+) -> int:
+    """Return the inclusive-pixel intersection area of two boxes."""
+    width = min(a[2], b[2]) - max(a[0], b[0]) + 1
+    height = min(a[3], b[3]) - max(a[1], b[1]) + 1
+    if width <= 0 or height <= 0:
+        return 0
+    return width * height
+
+
+def _is_notehead_component(
     bbox: tuple[int, int, int, int],
-    notehead: Notehead,
     noteheads: Sequence[Notehead] | None,
-    margin: int = 0,
+    max_overlap: float,
 ) -> bool:
-    if noteheads is None:
+    """Return True when ``bbox`` is substantially inside a notehead box.
+
+    Phase 04 occasionally reports an accidental-shaped glyph as a notehead.
+    Masking every notehead box before extraction would then erase the very
+    glyph we need, so the decision is made per component: a genuine accidental
+    only grazes a tightly spaced neighbour, while a notehead component lies
+    almost entirely inside its own box.
+    """
+    if noteheads is None or max_overlap <= 0.0:
         return False
-    left, top, right, bottom = bbox
+    box_area = max(1, (bbox[2] - bbox[0] + 1) * (bbox[3] - bbox[1] + 1))
     for other in noteheads:
         other_box = getattr(other, "bbox", None)
         if other_box is None:
             continue
-        ol, ot, oright, obottom = (int(v) for v in other_box)
-        if (
-            left <= oright + margin
-            and right >= ol - margin
-            and top <= obottom + margin
-            and bottom >= ot - margin
-        ):
+        intersection = _bbox_intersection_area(
+            bbox, tuple(int(v) for v in other_box)
+        )
+        if intersection / float(box_area) >= max_overlap:
             return True
     return False
 
@@ -485,20 +512,6 @@ def extract_accidental_glyphs(
 
     raw_region = binary[top:bottom + 1, left:right + 1]
     region = raw_region.copy()
-    # Remove every notehead before component extraction. The search window can
-    # overlap a tightly spaced neighbour; leaving that ink in place merges the
-    # neighbour and the accidental into one unusable component.
-    if all_noteheads is not None:
-        for other in all_noteheads:
-            box = getattr(other, "bbox", None)
-            if box is None:
-                continue
-            ol = max(left, int(box[0])) - left
-            ot = max(top, int(box[1])) - top
-            oright = min(right, int(box[2])) - left
-            obottom = min(bottom, int(box[3])) - top
-            if oright >= ol and obottom >= ot:
-                region[ot:obottom + 1, ol:oright + 1] = 0
     # Staff-line rows are measured on the unmasked crop: masking a notehead
     # punches holes in a line and would otherwise hide it from row detection.
     cleaned = clean_accidental_region(
@@ -531,7 +544,11 @@ def extract_accidental_glyphs(
             glyph, templates, config=config
         )
         bbox = (left + x, top + y, left + x + width - 1, top + y + height - 1)
-        if _overlaps_another_notehead(bbox, notehead, all_noteheads):
+        if _is_notehead_component(
+            bbox,
+            all_noteheads,
+            float(config.accidental_max_notehead_overlap),
+        ):
             continue
         glyphs.append(
             AccidentalGlyph(
@@ -596,6 +613,14 @@ def _associate_one(
         notehead_id, staff_id, cx, cy = _notehead_fields(notehead)
         if staff_id != glyph.staff_id:
             continue
+        # A head whose box sits on top of the glyph is not the head being
+        # modified: that happens when Phase 04 reports the accidental itself
+        # as a notehead. The glyph must end at the head's left edge.
+        head_box = getattr(notehead, "bbox", None)
+        if head_box is not None:
+            slack = float(config.accidental_head_overlap_tolerance_u) * u
+            if int(head_box[0]) < glyph.bbox[2] - slack:
+                continue
         gap = cx - glyph.center_x
         if gap < 0.45 * u:
             continue
@@ -790,7 +815,9 @@ def apply_accidental_state(
     state: dict[tuple[int, int, str], str] = {}
     updated: list[PitchResult | None] = [None] * len(rows)
 
-    for index, row in order:
+    def _association_fields(
+        row: PitchResult,
+    ) -> tuple[AccidentalAssociation | None, str | None, float | None]:
         association = association_map.get(row.notehead_id)
         explicit = (
             association.explicit_accidental
@@ -800,59 +827,102 @@ def apply_accidental_state(
         confidence = (
             association.confidence if association is not None else None
         )
+        return association, explicit, confidence
 
-        if row.status != "identified" or row.step is None:
+    def _position_key(row: PitchResult) -> tuple:
+        return (
+            int(row.staff_id),
+            int(row.system_id),
+            -1 if row.measure_index is None else int(row.measure_index),
+            None if row.center_x is None else round(float(row.center_x), 2),
+        )
+
+    position = 0
+    while position < len(order):
+        group_key = _position_key(order[position][1])
+        group: list[tuple[int, PitchResult]] = []
+        while (
+            position < len(order)
+            and _position_key(order[position][1]) == group_key
+        ):
+            group.append(order[position])
+            position += 1
+
+        # Register the explicit accidentals printed at this x before resolving
+        # the simultaneous chord members. Otherwise an accidental drawn on the
+        # lower note of an octave-doubled chord would not reach the upper note.
+        for member_index, member in group:
+            if (
+                member.status != "identified"
+                or member.step is None
+                or member.measure_index is None
+            ):
+                continue
+            _association, member_explicit, _confidence = _association_fields(
+                member
+            )
+            if member_explicit in ACCIDENTAL_KINDS:
+                state[
+                    (
+                        int(member.staff_id),
+                        int(member.measure_index),
+                        str(member.step),
+                    )
+                ] = member_explicit
+
+        for index, row in group:
+            association, explicit, confidence = _association_fields(row)
+
+            if row.status != "identified" or row.step is None:
+                updated[index] = replace(
+                    row,
+                    explicit_accidental=explicit,
+                    effective_accidental=None,
+                    accidental_status=(
+                        "not_identified"
+                        if association is None
+                        else "unresolved_pitch"
+                    ),
+                    accidental_confidence=confidence,
+                    natural_pitch=row.pitch,
+                    natural_midi=row.midi,
+                )
+                continue
+
+            key: tuple[int, int, str] | None = None
+            if row.measure_index is not None:
+                key = (int(row.staff_id), int(row.measure_index), str(row.step))
+
+            inherited: str | None = state.get(key) if key is not None else None
+
+            effective = explicit if explicit is not None else inherited
+            offset = SEMITONE_OFFSETS.get(effective or "", 0)
+            natural_midi = int(row.midi) if row.midi is not None else None
+            midi = natural_midi + offset if natural_midi is not None else None
+            if midi is not None and not 0 <= midi <= 127:
+                raise ValueError(
+                    f"accidental {effective!r} on {row.pitch} is outside MIDI 0-127"
+                )
+
+            if explicit is not None:
+                status = "explicit"
+            elif inherited is not None:
+                status = "inherited"
+            else:
+                status = "none"
+
             updated[index] = replace(
                 row,
+                pitch=sounding_pitch(str(row.step), int(row.octave), effective),
+                midi=midi,
+                accidental=effective,
                 explicit_accidental=explicit,
-                effective_accidental=None,
-                accidental_status=(
-                    "not_identified" if association is None else "unresolved_pitch"
-                ),
+                effective_accidental=effective,
+                accidental_status=status,
                 accidental_confidence=confidence,
                 natural_pitch=row.pitch,
                 natural_midi=row.midi,
             )
-            continue
-
-        key: tuple[int, int, str] | None = None
-        if row.measure_index is not None:
-            key = (int(row.staff_id), int(row.measure_index), str(row.step))
-
-        inherited: str | None = None
-        if key is not None:
-            if explicit in ACCIDENTAL_KINDS:
-                state[key] = explicit
-            inherited = state.get(key)
-
-        effective = explicit if explicit is not None else inherited
-        offset = SEMITONE_OFFSETS.get(effective or "", 0)
-        natural_midi = int(row.midi) if row.midi is not None else None
-        midi = natural_midi + offset if natural_midi is not None else None
-        if midi is not None and not 0 <= midi <= 127:
-            raise ValueError(
-                f"accidental {effective!r} on {row.pitch} is outside MIDI 0-127"
-            )
-
-        if explicit is not None:
-            status = "explicit"
-        elif inherited is not None:
-            status = "inherited"
-        else:
-            status = "none"
-
-        updated[index] = replace(
-            row,
-            pitch=sounding_pitch(str(row.step), int(row.octave), effective),
-            midi=midi,
-            accidental=effective,
-            explicit_accidental=explicit,
-            effective_accidental=effective,
-            accidental_status=status,
-            accidental_confidence=confidence,
-            natural_pitch=row.pitch,
-            natural_midi=row.midi,
-        )
 
     return [row for row in updated if row is not None]
 
