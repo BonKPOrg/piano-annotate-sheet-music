@@ -5,7 +5,7 @@
 > **Core Library:** OpenCV, NumPy, Pillow
 > **Testing:** pytest
 > **Approach:** Traditional Computer Vision
-> **Current Status:** Phases 01–11 implemented, tested and documented. `src.annotate_sheet_music()` and the `main.py` CLI run Phases 01–08 in one call, writing `annotated_score.png` and `notes.json`. Phase 11 added `README.md`, pinned the five direct dependencies and verified installation, tests, CLI and artifacts in a fresh requirements-only environment. Real-image notehead metrics are measured on systems 1–2 and 3–5; Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; Phase 07 renders note labels on the real sample (309 labels); Phase 08 exports a stable UTF-8 JSON document. Real pitch and accidental accuracy are still not claimed.
+> **Current Status:** Phases 01–11 implemented, tested and documented. Phase 12 is planned only (`PHASE12_PLAN.md`); no implementation, human review, or new accuracy claim. `src.annotate_sheet_music()` and the `main.py` CLI run Phases 01–08 in one call, writing `annotated_score.png` and `notes.json`. Phase 11 added `README.md`, pinned the five direct dependencies and verified installation, tests, CLI and artifacts in a fresh requirements-only environment. Real-image notehead metrics are measured on systems 1–2 and 3–5; Phase 06 detects explicit `#`/`b`/`♮` and applies measure-scoped state on an independent fixture; Phase 07 renders note labels on the real sample (309 labels); Phase 08 exports a stable UTF-8 JSON document. Real pitch and accidental accuracy are still not claimed.
 > **Last revised:** 2026-11-14 — Phase 11 (documentation and finalization): README and Mermaid architecture; dependency pins (`opencv-python==5.0.0.93`, `numpy==2.5.4`, `matplotlib==3.11.2`, `Pillow==13.0.0`, `pytest==9.2.0`); clean-environment install with no broken requirements; full suite **676 collected, 675 passed, 1 xfailed**; CLI PNG/JSON byte-identical to baseline; input unchanged; 16 debug artifacts; no musical accuracy claim.
 
 ---
@@ -1598,6 +1598,7 @@ Musical pitch/accidental accuracy remains pending human validation and is not cl
 | 09 | Main Function Integration | Done (22 tests; public `annotate_sheet_music()` + `PipelineResult` in `src/pipeline.py`, argparse CLI, Phase 01→08 order, annotated image + JSON, optional debug/config/font/leader lines, overwrite and error handling; real sample 5 systems/10 staves/316 noteheads → 309 identified/7 unresolved; no accuracy claim) |
 | 10 | Quality Assurance & Optimization | Done (16 edge-case tests; audit; debug input-overwrite fix; single-pass annotation; CLI 22.03 s → 6.05 s, resumed median 22.108 s → 5.424 s; byte-identical artifacts; 676/675/1 suite; no accuracy claim) |
 | 11 | Documentation & Finalization | Done (README/Mermaid; five pinned direct dependencies; clean-environment install; 676/675/1 suite; CLI PNG/JSON byte-identical to baseline; 16 debug artifacts; docs and `PHASE11_REPORT.md` synchronized; no accuracy claim) |
+| 12 | Manual Ground Truth & Accuracy Evaluation | Planned only (`PHASE12_PLAN.md`; pitch 0/58 reviewed; no accidental GT; no annotation readability score; no implementation) |
 
 ---
 
@@ -1669,3 +1670,21 @@ Musical pitch/accidental accuracy remains pending human validation and is not cl
 10. Keep the initial scope small and functional.
 
 **Primary Goal:** Build a working and testable `annotate_sheet_music()` Python function before expanding the project into a larger music recognition system.
+
+---
+
+## Phase 12 — Manual Ground Truth & Accuracy Evaluation (PLANNED ONLY)
+
+Status: **PLANNED, not implemented.** See `PHASE12_PLAN.md`.
+
+- [ ] Complete human review of all 58 `pitch_validation.json` entries.
+- [ ] Run `tools/evaluate_pitches.py` and record pitch metrics.
+- [ ] Design and implement accidental validation tooling without changing detector behavior.
+- [ ] Complete accidental ground truth for the chosen scope.
+- [ ] Run accidental evaluation and record metrics.
+- [ ] Design and implement annotation readability review tooling.
+- [ ] Complete readability review for the chosen scope.
+- [ ] Run readability evaluation and record metrics.
+- [ ] Update `README.md`, `PROJECT_CONTEXT.md`, and `to-do.md` with verified metrics only.
+- [ ] Write `PHASE12_REPORT.md`.
+- [ ] Keep all 676 existing tests passing and add Phase 12 tests.

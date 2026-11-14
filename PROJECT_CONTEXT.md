@@ -9,7 +9,7 @@
 | Item | Verified value |
 | --- | --- |
 | Project name | `piano-note-detector` (working directory: `annotate_sheet_music`) |
-| Current phase | Phase 11 documentation and finalization complete: README, direct-dependency pins, clean-environment verification and synchronized handoff docs. No Phase 12 is defined or started. Pitch accuracy remains **pending human review** (0/58 validation entries reviewed). Real-image notehead metrics measured on systems 1–2 (P 0.967 / R 1.000 / F1 0.983 after Fix 7) |
+| Current phase | Phase 11 documentation and finalization complete. Phase 12 is **planned only** (`PHASE12_PLAN.md`): manual ground-truth and accuracy evaluation for pitch, accidentals, and annotation readability. No Phase 12 implementation, human review, or new accuracy claim exists. Pitch accuracy remains **pending human review** (0/58 validation entries reviewed); accidental and annotation readability accuracy remain unmeasured. Real-image notehead metrics measured on systems 1–2 (P 0.967 / R 1.000 / F1 0.983 after Fix 7) |
 | Public API | `src.annotate_sheet_music(image_path, output_path=None, config=None, *, debug=False, font_path=None, leader_lines=None, overwrite=False) -> PipelineResult` |
 | CLI | `python main.py samples/score.png --output output` (optional `--debug`, `--overwrite`, `--font`, `--leader-lines`, `--threshold`, `--otsu`) |
 | Test suite | 676 collected: 675 passed, 1 xfailed known limitation (`pytest 9.2.0`); verified in both the working environment (46.44 s) and a fresh requirements-only environment (69.28 s); 22 Phase 09 tests + 16 Phase 10 edge-case tests |
@@ -1891,7 +1891,7 @@ Key signatures, time signatures (not interpreted), chords as harmonic units, rhy
 
 ### 10.1. Next Incomplete Phase
 
-**Phase 11 is complete**; no Phase 12 is defined or started. The README, dependency pins, clean-environment verification and reporting are documented in §5.43 and `PHASE11_REPORT.md`. `src.pipeline.annotate_sheet_music()` and `main.py` run Phases 01–08 in one call. The remaining work is musical validation, not a new feature phase: Phase 05 pitch identification remains pending human review (0/58), and real-image accidental accuracy remains unmeasured. Real-image notehead accuracy is measured on the annotated systems (see 5.27–5.31). See `to-do.md` §04.8–§04.18, §05.5–§05.7, §06.6, §07, §08, §09 and §11. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
+**Phase 11 is complete**. Phase 12 is defined as a planning document in `PHASE12_PLAN.md` and is **planned only**; no implementation, human review, or accuracy claim exists. The README, dependency pins, clean-environment verification and reporting are documented in §5.43 and `PHASE11_REPORT.md`. `src.pipeline.annotate_sheet_music()` and `main.py` run Phases 01–08 in one call. The remaining work is musical validation, not a new feature phase: Phase 05 pitch identification remains pending human review (0/58), and real-image accidental accuracy remains unmeasured. Real-image notehead accuracy is measured on the annotated systems (see 5.27–5.31). See `to-do.md` §04.8–§04.18, §05.5–§05.7, §06.6, §07, §08, §09 and §11. Sections 10.2–10.7 are retained as the completed Phase 04 reference.
 
 ### 10.2. Objective
 
