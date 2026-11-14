@@ -72,6 +72,31 @@ def make_blank_image(width: int = 400, height: int = 300) -> np.ndarray:
 # Phase 04: independent notehead fixtures
 # ---------------------------------------------------------------------------
 
+def notehead_bbox(
+    x: float,
+    y: float,
+    staff_space: float = 16.0,
+    angle: float = -20.0,
+) -> tuple[int, int, int, int]:
+    """Analytic inclusive bbox of the drawn ellipse (head only, no stem)."""
+    import math
+
+    u = float(staff_space)
+    a = max(2, int(round(0.68 * u)))
+    b = max(1, int(round(0.50 * u)))
+    theta = math.radians(angle)
+    half_w = math.sqrt((a * math.cos(theta)) ** 2 + (b * math.sin(theta)) ** 2)
+    half_h = math.sqrt((a * math.sin(theta)) ** 2 + (b * math.cos(theta)) ** 2)
+    cx = int(round(x))
+    cy = int(round(y))
+    return (
+        int(math.floor(cx - half_w)),
+        int(math.floor(cy - half_h)),
+        int(math.ceil(cx + half_w)),
+        int(math.ceil(cy + half_h)),
+    )
+
+
 def draw_notehead(
     image: np.ndarray,
     x: float,
@@ -82,7 +107,7 @@ def draw_notehead(
     beam: bool = False,
     ledger: bool = False,
     angle: float = -20.0,
-) -> None:
+) -> tuple[int, int, int, int]:
     """Draw a notehead with geometric primitives (never a detector template).
 
     Args:
@@ -94,6 +119,9 @@ def draw_notehead(
         beam: Draw a short horizontal beam at the stem top.
         ledger: Draw a ledger line through the head.
         angle: Ellipse rotation; real noteheads are slightly slanted.
+
+    Returns:
+        The inclusive bbox of the head ellipse (the stem is not included).
     """
     if kind not in {"filled", "hollow"}:
         raise ValueError(f"unsupported notehead kind: {kind}")
@@ -138,6 +166,8 @@ def draw_notehead(
                 0,
                 beam_thickness,
             )
+
+    return notehead_bbox(x, y, staff_space=u, angle=angle)
 
 
 def draw_quarter_rest(image: np.ndarray, x: float, y: float, staff_space: float) -> None:
@@ -428,6 +458,135 @@ def make_notehead_score(
         )
 
     return image, ground_truth
+
+
+def make_accidental_score(
+    staff_space: int = 16,
+    systems: int = 1,
+) -> tuple[np.ndarray, dict]:
+    """Draw an independent score with explicit, inherited and reset accidentals.
+
+    Every expected label below is hand-authored from the staff lattice, not
+    produced by the detector or ``pitch_mapper``. The fixture uses the same
+    primitive notehead and accidental drawing as the Phase 04 fixtures, but a
+    different renderer from the font templates used at runtime.
+
+    Returns:
+        ``(image, metadata)``. ``metadata`` has ``staff_space``, ``staves``
+        (five line ys per upper/lower staff), ``notes`` (exact centre and
+        expected natural/explicit/effective/sounding pitch) and ``decorations``
+        (dots/rests that must not be read as accidentals).
+    """
+    u = float(staff_space)
+    x_left = 40
+    margin_top = 50
+    measures = 5
+    measure_width_u = 12.0
+    image = make_score_image(
+        systems=systems,
+        staff_space=staff_space,
+        measures=measures,
+        margin_left=x_left,
+        margin_top=margin_top,
+        measure_width_u=measure_width_u,
+        clefs=("treble", "bass"),
+    )
+
+    # (x_u, y_u, staff, explicit, natural, effective, measure, spacing_u)
+    events = [
+        # Upper staff, measure 1: explicit sharp, tight inheritance, natural.
+        (7.0, 3.5, "upper", "sharp", "F4", "sharp", 1, 1.1),
+        (9.0, 3.5, "upper", None, "F4", "sharp", 1, None),
+        (11.8, 3.5, "upper", "natural", "F4", "natural", 1, 1.1),
+        # Lower staff, same letter F but an independent staff: no alteration.
+        (7.5, 1.0, "lower", None, "F3", None, 1, None),
+        # Upper staff, measure 2: flat then inheritance, then another letter.
+        (15.0, 2.5, "upper", "flat", "A4", "flat", 2, 1.1),
+        (17.0, 2.5, "upper", None, "A4", "flat", 2, None),
+        (21.5, 3.0, "upper", None, "G4", None, 2, None),
+        # Lower staff, measure 3: tight sharp pair and an unaffected letter.
+        (26.5, 3.0, "lower", "sharp", "B2", "sharp", 3, 1.2),
+        (28.5, 3.0, "lower", None, "B2", "sharp", 3, None),
+        (32.5, 2.5, "lower", None, "C3", None, 3, None),
+        # Lower staff, measure 4: a flat followed by unrelated E notes, then
+        # measure 5 resets the state.
+        (38.5, 2.5, "lower", "flat", "C3", "flat", 4, 1.2),
+        (41.5, 1.5, "lower", None, "E3", None, 4, None),
+        (45.0, 1.5, "lower", "sharp", "E3", "sharp", 4, 1.2),
+        (49.0, 1.5, "lower", None, "E3", None, 5, None),
+    ]
+
+    system_height = 2.0 * 4.0 * u + 6.5 * u
+    system_gap = 11.0 * u
+    staves: list[dict] = []
+    notes: list[dict] = []
+    decorations: list[dict] = []
+
+    for system_index in range(systems):
+        top = margin_top + system_index * (system_height + system_gap)
+        staff_tops = {
+            "upper": top,
+            "lower": top + 4.0 * u + 6.5 * u,
+        }
+        for name, staff_top in staff_tops.items():
+            staves.append(
+                {
+                    "system": system_index + 1,
+                    "staff": name,
+                    "clef": "treble" if name == "upper" else "bass",
+                    "line_y": [staff_top + index * u for index in range(5)],
+                }
+            )
+
+        for x_u, y_u, staff_name, explicit, natural, effective, measure, spacing_u in events:
+            staff_top = staff_tops[staff_name]
+            x = x_left + x_u * u
+            y = staff_top + y_u * u
+            bbox = draw_notehead(image, x, y, kind="filled", staff_space=u)
+            if explicit is not None:
+                offset = (spacing_u if spacing_u is not None else 1.1) * u
+                draw_accidental(image, x - offset, y, u, kind=explicit)
+            if effective in (None, "natural"):
+                sounding = natural
+            else:
+                symbol = "#" if effective == "sharp" else "b"
+                sounding = f"{natural[0]}{symbol}{natural[1:]}"
+            notes.append(
+                {
+                    "system": system_index + 1,
+                    "staff": staff_name,
+                    "clef": "treble" if staff_name == "upper" else "bass",
+                    "measure_index": measure,
+                    "x": round(x, 3),
+                    "y": round(y, 3),
+                    "bbox": list(bbox),
+                    "natural_pitch": natural,
+                    "explicit_accidental": explicit,
+                    "effective_accidental": effective,
+                    "sounding_pitch": sounding,
+                }
+            )
+
+        # A dot and a rest near (but not left of) a lower-staff note. Neither
+        # is a legitimate accidental candidate.
+        dot_x = x_left + 55.0 * u
+        dot_y = staff_tops["lower"] + 3.0 * u
+        draw_augmentation_dot(image, dot_x, dot_y, u)
+        decorations.append({"kind": "dot", "x": dot_x, "y": dot_y})
+        rest_x = x_left + 57.0 * u
+        rest_y = staff_tops["lower"] + 2.5 * u
+        draw_rest(image, rest_x, rest_y, u, kind="quarter")
+        decorations.append({"kind": "rest", "x": rest_x, "y": rest_y})
+
+    return image, {
+        "staff_space": u,
+        "staff_count": len(staves),
+        "staves": staves,
+        "notes": notes,
+        "decorations": decorations,
+        "measures": measures,
+        "systems": systems,
+    }
 
 
 def make_score_image(

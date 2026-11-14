@@ -193,7 +193,7 @@ Use a diatonic index instead of ad-hoc letter tables:
 - `index = reference_index + steps`; `letter = "CDEFGAB"[index % 7]`, `octave = index // 7`.
 - Flag a note when the fractional part of the step is > 0.3, i.e. the center is not close to a line/space.
 
-**Implementation:** `src/pitch_mapper.py` (Phase 05). It uses `staff.line_y[-1]` and `staff.staff_space`, resolves the clef only from `staff.clef`/an explicit argument, and returns `NotePitch` records with letter, octave, pitch string, confidence, ambiguity and ledger count.
+**Implementation:** `src/pitch_mapper.py` (Phase 05) for the lattice math, plus `src/pitch_detector.py` (see 05.6) for statuses, MIDI and the overlay. It uses `staff.line_y[-1]` and `staff.staff_space`, resolves the clef only from `staff.clef`/an explicit argument, and returns `NotePitch`/`PitchResult` records with letter, octave, pitch string, confidence, error and ledger count.
 
 ### D10. Error handling
 
@@ -1082,6 +1082,10 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 - [x] Compute `steps` and `index` with ledger-line support.
 - [x] Compute a confidence/margin from the fractional part.
 - [x] Flag ambiguous positions (> 0.3 step from a line/space).
+- [x] Emit an explicit status per candidate (`identified` / `unresolved` / `unsupported_clef` / `invalid_geometry`); unresolved rows keep the measured centre and error but carry no pitch.
+- [x] Serialize the pitch fields through a `PitchResult.to_dict()` without changing `Notehead`.
+- [x] Compute natural-note MIDI numbers and validate them against reference pitches.
+- [x] Make the rejection tolerance configurable in staff-spacing units (`pitch_lattice_tolerance_u = 0.20`).
 
 ### 05.2. Clef Mapping
 
@@ -1110,6 +1114,13 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 - [x] Notes above and below both staves.
 - [x] Ledger-line notes (one and two lines out).
 - [x] Octave boundary cases (B→C).
+- [x] MIDI reference values (`C4 = 60`, `C5 = 72`, `G2 = 43`) and out-of-range rejection.
+- [x] Status coverage: sub-pixel error accepted, out-of-tolerance rejected, missing/unsupported clef, invalid geometry, malformed notehead.
+- [x] Chords stay separate: two- and three-note chords, `0.5u` seconds, same-`x` heads on different staves.
+- [x] Batch matching by `staff_id` with preserved order, unknown staves and duplicate ids.
+- [x] Overlay behaviour: colour per status, grayscale input, chord label ranking, file output; input image unchanged.
+- [x] Report behaviour: JSON summary/rows, unresolved rows keep `pitch: null` + reason, readable text table, empty-page case.
+- [x] Real-pipeline contract checks (one result per head, owning clef, MIDI/pitch agreement, no accidentals, Phase 04 detections unchanged).
 - [ ] Real sample: manual spot-check of at least 20 notes. — **Pending**: no verified pitch ground truth exists. The completed systems 1–2 file contains notehead centres and types only, not pitches. Do not infer pitch truth from detector output.
 
 **Acceptance Criteria:**
@@ -1136,6 +1147,34 @@ This is evidence about the candidate's own ink: a genuine head has a head-sized 
 **Test result:** `tests/test_pitch_mapper.py` has 75 tests. The full suite is **281 collected, 280 passed, 1 xfailed** (pre-existing same-`x` 0.5u chord limitation), 0 failed/skipped/errors.
 
 **Limitations:** no accidentals or key signatures (Phase 06); no duration/voice logic; pitch inherits Phase 04 false positives and misses; no real-image pitch accuracy claim.
+
+### 05.6. Status-Aware Completion (2026-11-13)
+
+**Files added/modified:**
+
+- `src/pitch_detector.py` — `PitchResult` re-export, `STATUS_*` constants, `SEMITONES`, `midi_number`, `identify_pitch`, `identify_pitches`, `pitch_result_table`, `pitch_result_summary`, `draw_pitch_labels`, `save_pitch_visualization`, `save_pitch_report`.
+- `main.py` also writes `output/debug/pitches.json` and `output/debug/pitches_report.txt`.
+- `src/models.py` — `PITCH_STATUSES` and the `PitchResult` dataclass (`to_dict()`); `Notehead` is unchanged.
+- `src/config.py` — `pitch_lattice_tolerance_u = 0.20`.
+- `src/pitch_mapper.py` — additive public `ledger_line_count`; the lattice arithmetic remains only in `classify_pitch`.
+- `main.py` — `identify_pitches` after Phase 04, status/MIDI console report and `output/debug/pitches.png`.
+- `tests/test_pitch_detector.py` — 119 tests.
+
+**Public API:** `identify_pitch(notehead, staff, config)` returns one `PitchResult`; `identify_pitches(noteheads, staves, config)` returns one result per notehead in input order, matched by `staff_id`. `midi_number(step, octave)` converts naturals. `pitch_result_table` / `pitch_result_summary` produce JSON-ready rows and counters. `draw_pitch_labels(image, noteheads, results, config)` returns a new BGR canvas (the input is not mutated) and `save_pitch_visualization(image, path)` writes it.
+
+**Statuses:** `identified` carries `step_index`, letter, octave, pitch string, MIDI and a localisation confidence; `unresolved` carries the centre, `vertical_error` (px) and `normalized_error` (in `u`) but **no** pitch; `unsupported_clef` covers a missing clef or any clef outside treble/bass; `invalid_geometry` covers mismatched staff/system, fewer than two lines, non-increasing or non-finite lines and a non-positive staff space. Malformed notehead objects (missing ids/centre) raise, because that is a caller contract error rather than a detection outcome.
+
+**Tolerance and confidence:** the nearest line/space is at most `0.25u` away, so the `0.30u` draft tolerance could never reject anything. `0.20u` was calibrated on the human annotations using the detected geometry: 110/116 systems 1–2 centres and 171/171 systems 3–5 centres fall within it; the six exceptions sit exactly at `0.25u`, halfway between two positions at `u = 6 px`, where no mapping is correct. Confidence is `1 - normalized_error / 0.25`, a residual-derived localisation quality, not a probability that the pitch is musically right. `pitch_ambiguity_threshold_steps = 0.30` still drives the legacy `NotePitch.ambiguous` flag.
+
+**Chords:** nothing is merged by `x` or `y`; each notehead produces its own row, so a `0.5u` second yields adjacent `step_index` values with distinct ids. In the overlay, chord members are ranked top-to-bottom and staggered one text row higher so labels do not overlap.
+
+**Verified real-sample output (geometry only, not accuracy):** 316 detected heads → **309 identified, 7 unresolved, 0 unsupported clef, 0 invalid geometry**; 147 on treble staves and 162 on bass staves; 90 ledger-line notes; octaves 2–6; MIDI 41–88; mean localisation confidence 0.646. The 7 unresolved rows are genuine off-lattice centres; the pitched output still contains the documented Phase 04 beam/stem false positives, and missed heads have no row at all.
+
+**Artifacts:** console status/letter/octave/MIDI report plus ten sample rows; `output/debug/pitches.png` (identical image shown as the third Matplotlib panel); `output/debug/pitches.json` (summary + one row per candidate, unresolved rows with `pitch: null` and `status_detail`); and `output/debug/pitches_report.txt` (readable table plus the non-identified candidate list). The earlier `map_page_pitches` console block is replaced by this report; `map_page_pitches` itself is unchanged.
+
+**Test result:** `tests/test_pitch_detector.py` has 119 tests (including JSON/text report contents and the empty-page case) and `tests/test_pitch_mapper.py` still has 75. The full suite is **430 collected, 429 passed, 1 xfailed** (pre-existing same-`x` 0.5u chord limitation), 0 failed/skipped/errors.
+
+**Limitations:** no pitch ground truth, so the 309 pitches are deterministic geometry outputs rather than an accuracy result; `unresolved` measures vertical localisation, not notehead validity; overlay labels crowd in dense passages at `u = 6`; mid-system clef changes and non-treble/bass clefs remain unsupported by design. Phase 06 was not started.
 
 
 ---
@@ -1439,8 +1478,8 @@ Example:
 | 01 | Image Preprocessing | Implementation done (threshold 200 verified, 50/50 lines); 01.7 unit tests and minor debug/doc checkboxes pending |
 | 02 | Staff, System & Measure Geometry | Done (16 tests passing) |
 | 03 | Clef Identification | Done (21 tests; 5 treble / 5 bass on `samples/score.png`) |
-| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests; full suite 281 collected / 280 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5; 3 FPs remain and page-wide hollow classification outside systems 1–2 is unvalidated) |
-| 05 | Pitch Identification | Implemented and tested (75 synthetic tests; full suite 281 collected / 280 passed / 1 xfailed; real pitch accuracy pending, no manual GT) |
+| 04 | Notehead Detection | Implemented, audited, Step 5 tested, Step 6 workflow added and real-image metrics measured on systems 1–2 (169 Phase 04 tests, 316 page heads after Fixes 6–7; full suite 430 collected / 429 passed / 1 xfailed known limitation; synthetic 14/14; real detection P 0.967 / R 1.000 / F1 0.983 on systems 1–2 and P 0.872 / R 1.000 / F1 0.932 on systems 3–5 after Fix 7; residual beam/stem FPs remain and page-wide hollow classification outside the annotated systems is unvalidated) |
+| 05 | Pitch Identification | Implemented and tested (194 tests: 75 lattice + 119 status/API/overlay; statuses, MIDI, chords and ledger notes; 316 candidates → 309 identified / 7 unresolved on the sample; full suite 430 collected / 429 passed / 1 xfailed; real pitch accuracy pending, no manual GT) |
 | 06 | Accidental Detection | Not started (blocked on fixture) |
 | 07 | Note Annotation | Not started |
 | 08 | JSON Export | Not started |
@@ -1475,9 +1514,9 @@ Example:
 - Phase 02 verified on the sample: 50 lines, 10 staves, 5 systems, `u` = 6 px, measures per system = `[3, 6, 5, 5, 5]` (24 total, matching the printed system numbers 1/4/10/15/20).
 - `samples/score.png` contains 5 systems and 10 staves, not a single grand staff. Phases 02 and 03 now assume N systems.
 - The sample has no key signature and only isolated inline accidentals (at least one sharp observed in the system-2 bass staff), so Phase 06 still requires a dedicated fixture and an exhaustive accidental inventory.
-- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor after Fix 1 + 106 detector after Fix 5 + 37 evaluation); Phase 05 adds 75 pitch tests; suite total 281 collected (280 passed, 1 xfailed known limitation).
+- Phase 03 verified on the sample: 5 treble + 5 bass, all `clef_source="template"`, no conflicts, 21 tests. Phase 04 adds 169 tests (26 preprocessor + 106 detector + 37 evaluation); Phase 05 adds 194 pitch tests (75 lattice + 119 status/API/overlay); suite total 430 collected (429 passed, 1 xfailed known limitation).
 - Step 6 adds an independent annotation/evaluation workflow. `tests/ground_truth/score_systems_1_2.json` was later completed by a human (116 notes, staff IDs 1–4) and evaluated: detection P 0.975 / R 1.000 / F1 0.987 after Fixes 1–5; `tools/evaluate_noteheads.py` still reports PENDING for an empty/draft file.
-- Phase 05 maps all 311 detected heads to natural pitches (150 treble / 161 bass; 96 ambiguous; 94 ledger-line positions). These are geometry outputs, not pitch-accuracy measurements; no manual pitch ground truth exists.
+- Phase 05 maps 316 detected heads to 309 identified natural pitches (147 treble / 162 bass; 90 ledger-line positions) and reports 7 off-lattice positions as `unresolved` with no pitch. These are geometry outputs, not pitch-accuracy measurements; no manual pitch ground truth exists.
 - The annotation GUI uses a desktop Matplotlib backend; it was smoke-tested headlessly, but a human annotation session has not been run.
 - Annotation must use Pillow, because `cv2.putText` cannot render `♯ ♭ ♮`.
 

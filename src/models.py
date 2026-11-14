@@ -110,6 +110,127 @@ class Notehead:
         }
 
 
+PITCH_STATUSES = (
+    "identified",
+    "unresolved",
+    "unsupported_clef",
+    "invalid_geometry",
+)
+
+
+@dataclass
+class PitchResult:
+    """One notehead's pitch identification outcome (Phase 05).
+
+    ``status`` is always one of :data:`PITCH_STATUSES`. Pitch fields are
+    ``None`` unless the status is ``"identified"``: an unresolved or
+    unsupported candidate keeps its measured centre and vertical error so the
+    decision can be reviewed, but no pitch is invented for it.
+
+    ``step`` is the diatonic letter (``"C"``), ``step_index`` the integer
+    half-space position above the staff's bottom line, and ``midi`` the MIDI
+    note number of the sounding pitch. Phase 05 leaves ``pitch``/``midi``
+    natural and every accidental field ``None``. Phase 06 adds the traceable
+    split between ``explicit_accidental`` (the glyph beside this note) and
+    ``effective_accidental`` (the measure state), while ``natural_pitch`` and
+    ``natural_midi`` preserve the Phase 05 baseline.
+    """
+
+    notehead_id: int
+    staff_id: int
+    system_id: int
+    status: str
+    step_index: int | None = None
+    step: str | None = None
+    octave: int | None = None
+    pitch: str | None = None
+    midi: int | None = None
+    accidental: str | None = None
+    explicit_accidental: str | None = None
+    effective_accidental: str | None = None
+    accidental_status: str | None = None
+    accidental_confidence: float | None = None
+    natural_pitch: str | None = None
+    natural_midi: int | None = None
+    confidence: float | None = None
+    vertical_error: float | None = None
+    normalized_error: float | None = None
+    clef: str | None = None
+    center_x: float | None = None
+    center_y: float | None = None
+    measure_index: int | None = None
+    notehead_type: str | None = None
+    ledger_lines: int = 0
+    status_detail: str | None = None
+
+    @property
+    def identified(self) -> bool:
+        """Whether this result carries an assigned pitch."""
+        return self.status == "identified"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "notehead_id": int(self.notehead_id),
+            "staff_id": int(self.staff_id),
+            "system_id": int(self.system_id),
+            "status": self.status,
+            "step_index": (
+                int(self.step_index) if self.step_index is not None else None
+            ),
+            "step": self.step,
+            "octave": int(self.octave) if self.octave is not None else None,
+            "pitch": self.pitch,
+            "midi": int(self.midi) if self.midi is not None else None,
+            "accidental": self.accidental,
+            "explicit_accidental": self.explicit_accidental,
+            "effective_accidental": self.effective_accidental,
+            "accidental_status": self.accidental_status,
+            "accidental_confidence": (
+                round(float(self.accidental_confidence), 3)
+                if self.accidental_confidence is not None
+                else None
+            ),
+            "natural_pitch": self.natural_pitch,
+            "natural_midi": (
+                int(self.natural_midi) if self.natural_midi is not None else None
+            ),
+            "confidence": (
+                round(float(self.confidence), 3)
+                if self.confidence is not None
+                else None
+            ),
+            "vertical_error": (
+                round(float(self.vertical_error), 2)
+                if self.vertical_error is not None
+                else None
+            ),
+            "normalized_error": (
+                round(float(self.normalized_error), 3)
+                if self.normalized_error is not None
+                else None
+            ),
+            "clef": self.clef,
+            "center_x": (
+                round(float(self.center_x), 2)
+                if self.center_x is not None
+                else None
+            ),
+            "center_y": (
+                round(float(self.center_y), 2)
+                if self.center_y is not None
+                else None
+            ),
+            "measure_index": (
+                int(self.measure_index)
+                if self.measure_index is not None
+                else None
+            ),
+            "notehead_type": self.notehead_type,
+            "ledger_lines": int(self.ledger_lines),
+            "status_detail": self.status_detail,
+        }
+
+
 @dataclass
 class StaffGeometry:
     """One detected staff (five lines) and its page context."""

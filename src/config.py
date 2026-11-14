@@ -213,6 +213,57 @@ class DetectionConfig:
     # nearest line/space is flagged for review. It is still assigned the
     # nearest pitch so downstream stages always receive a value.
     pitch_ambiguity_threshold_steps: float = 0.30
+    # Status-aware API (``identify_pitch``/``identify_pitches``): a residual
+    # larger than this fraction of the staff space is reported as
+    # ``unresolved`` instead of being rounded to a pitch. The nearest lattice
+    # position is at most 0.25u away, so a larger value could never reject
+    # anything. 0.20u is calibrated on the human-annotated centres: 110/116
+    # systems 1-2 annotations and 171/171 systems 3-5 annotations lie inside
+    # it, and the six exceptions sit exactly at 0.25u (halfway between two
+    # lattice positions at u = 6 px, where no mapping is correct). At the
+    # sample's u = 6 px, 0.20u is 1.2 px, which absorbs the half-pixel centre
+    # quantisation instead of rejecting genuine notes.
+    pitch_lattice_tolerance_u: float = 0.20
+
+    # --- Accidental detection (Phase 06) -------------------------------
+    # An accidental is printed immediately left of the notehead it modifies.
+    # The search window is deliberately narrow so a neighbouring note's
+    # accidental is not pulled across a wide chord or beam.
+    accidental_search_left_u: float = 2.5
+    accidental_search_vertical_u: float = 1.5
+    # The notehead itself occupies about 0.68u to each side of its centre;
+    # starting this far left keeps the head out of the glyph crop.
+    # The crop may reach into the head; candidates overlapping any notehead
+    # bbox are discarded, so this only prevents a glyph's right edge being
+    # clipped. The tightest fixture gap is still ~0.4u.
+    accidental_note_gap_u: float = 0.35
+    # Staff/ledger lines are removed with a horizontal opening. Accidental
+    # strokes are shorter than 1.5u, so they survive the opening.
+    accidental_line_kernel_u: float = 1.5
+    # A removed two-pixel staff line can leave a four-row gap in a glyph's
+    # vertical stroke; seven rows reconnect it without joining neighbours.
+    accidental_close_kernel_px: int = 7
+    # Glyph shape gates. A sharp is ~1.7u tall, a flat ~1.2u, a natural
+    # ~1.7u; dots, rests, stems and barlines fall outside these limits.
+    accidental_min_width_u: float = 0.35
+    accidental_max_width_u: float = 1.40
+    accidental_min_height_u: float = 0.90
+    accidental_max_height_u: float = 1.95
+    accidental_min_area_u2: float = 0.25
+    accidental_max_area_u2: float = 2.50
+    accidental_min_fill_ratio: float = 0.08
+    accidental_max_fill_ratio: float = 0.90
+    # Normalized cross-correlation against the three font templates.
+    accidental_template_size: int = 64
+    accidental_min_score: float = 0.45
+    accidental_min_margin: float = 0.08
+    # Association: the nearest eligible head to the glyph's right, within
+    # one search window. Heads in the same chord cluster are separated by
+    # vertical distance, and a near tie is reported as ambiguous.
+    accidental_association_gap_u: float = 2.5
+    accidental_association_vertical_u: float = 1.5
+    accidental_chord_dx_u: float = 0.50
+    accidental_chord_dy_tie_u: float = 0.30
 
     # False-positive filters.
     notehead_barline_tolerance_u: float = 0.35

@@ -45,6 +45,7 @@ __all__ = [
     "PitchPosition",
     "NotePitch",
     "classify_pitch",
+    "ledger_line_count",
     "pitch_for_notehead",
     "map_noteheads",
     "map_page_pitches",
@@ -222,13 +223,22 @@ def _pitch_from_index(index: int) -> tuple[str, int]:
     return letter, octave
 
 
-def _ledger_lines(staff_steps: int) -> int:
-    """Number of ledger lines needed for a rounded staff position."""
+def ledger_line_count(staff_steps: int) -> int:
+    """Number of ledger lines needed for a rounded staff position.
+
+    The five staff lines span eight half-space steps, so one ledger line is
+    reached two steps beyond the top line and two steps below the bottom line.
+    """
     if staff_steps > _TOP_LINE_STEPS:
         return (staff_steps - _TOP_LINE_STEPS) // 2
     if staff_steps < 0:
         return (-staff_steps) // 2
     return 0
+
+
+def _ledger_lines(staff_steps: int) -> int:
+    """Backward-compatible alias of :func:`ledger_line_count`."""
+    return ledger_line_count(staff_steps)
 
 
 # ---------------------------------------------------------------------------
